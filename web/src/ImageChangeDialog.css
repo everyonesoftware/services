@@ -1,0 +1,16 @@
+.image-change-dialog { width: min(560px, calc(100vw - 20px)); }
+.image-change-dialog code, .image-change-dialog .eyebrow { overflow-wrap: anywhere; }
+.image-change-dialog .dialog-actions { justify-content: flex-end; }
+.image-source-options { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
+.image-source-options legend { font-weight: 600; margin-bottom: 8px; }
+.image-source-options label { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; margin-top: 6px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; }
+.image-source-options label:has(:checked) { border-color: var(--teal); background: #f3f6ed; }
+.image-source-options label:has(:disabled) { color: var(--muted); cursor: default; }
+.image-source-options input { flex: none; margin: 3px 0 0; accent-color: var(--teal); }
+.image-source-options span { min-width: 0; }
+.image-source-options small { display: block; color: var(--muted); margin-top: 4px; line-height: 1.5; }
+.image-change-dialog .notice a, .image-change-accepted a { color: var(--teal); }
+.image-change-panel-action { margin: 4px 16px 16px; }
+.detail-image > .image-check-note { margin: 0 16px 12px; }
+.image-change-tag-status { display: block; margin-top: 4px; }
+.image-change-accepted { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

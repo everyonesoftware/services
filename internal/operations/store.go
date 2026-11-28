@@ -24,7 +24,17 @@ const MaxMessageBytes = 4096
 var ErrFull = errors.New("Compose operation queue is full")
 var ErrConflict = errors.New("idempotency key was already used for a different action")
 
+const ChangeImageAction = "change image"
+
+type ImageChange struct {
+	Source         string `json:"source"`
+	Reference      string `json:"reference"`
+	RunningImageID string `json:"runningImageId"`
+	LocalImageID   string `json:"localImageId,omitempty"`
+}
+
 type Operation struct {
+	ImageChange    *ImageChange              `json:"imageChange,omitempty"`
 	Plan           *composeupdate.UpdatePlan `json:"plan,omitempty"`
 	ExpectedImages map[string]string         `json:"expectedImages,omitempty"`
 	ID             string                    `json:"id"`
@@ -136,6 +146,18 @@ func save(tx *sql.Tx, o Operation) error {
 	return err
 }
 func (s *Store) Submit(project, action, target, key string) (Operation, error) {
+	return s.submit(project, action, target, key, nil)
+}
+
+func (s *Store) SubmitImageChange(project, target, key string, intent ImageChange) (Operation, error) {
+	return s.submit(project, ChangeImageAction, target, key, &intent)
+}
+
+func sameImageChange(a, b *ImageChange) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
+}
+
+func (s *Store) submit(project, action, target, key string, intent *ImageChange) (Operation, error) {
 	var out Operation
 	err := s.transaction(func(tx *sql.Tx) error {
 		if key != "" {
@@ -154,7 +176,7 @@ func (s *Store) Submit(project, action, target, key string) (Operation, error) {
 				if e != nil {
 					return e
 				}
-				if out.Project != project || out.Action != action || out.Target != target {
+				if out.Project != project || out.Action != action || out.Target != target || !sameImageChange(out.ImageChange, intent) {
 					return ErrConflict
 				}
 				return nil
@@ -167,6 +189,9 @@ func (s *Store) Submit(project, action, target, key string) (Operation, error) {
 		err := tx.QueryRow(`SELECT body FROM operations WHERE project=? AND action=? AND target=? AND state IN ('queued','running') ORDER BY seq LIMIT 1`, project, action, target).Scan(&body)
 		if err == nil {
 			out, err = decode(body)
+			if err == nil && !sameImageChange(out.ImageChange, intent) {
+				return ErrConflict
+			}
 			if err == nil && key != "" {
 				_, err = tx.Exec(`INSERT INTO operation_requests(request_key,operation_id) VALUES(?,?)`, key, out.ID)
 			}
@@ -187,6 +212,7 @@ func (s *Store) Submit(project, action, target, key string) (Operation, error) {
 			return err
 		}
 		out = Operation{ID: "compose-" + hex.EncodeToString(bytes), Project: project, Action: action, Target: target, State: "queued", Phase: "preparing", QueuedAt: now(), Messages: []string{}}
+		out.ImageChange = intent
 		out.Worker = "services-worker-" + strings.TrimPrefix(out.ID, "compose-")
 		b, _ := json.Marshal(out)
 		var k any

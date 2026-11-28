@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"services/internal/groups"
+	"services/internal/updates"
 )
 
 const composeProjectLabel = "com.docker.compose.project"
@@ -53,6 +54,7 @@ type imageSummary struct {
 	ID          string   `json:"Id"`
 	Created     int64    `json:"Created"`
 	RepoDigests []string `json:"RepoDigests"`
+	RepoTags    []string `json:"RepoTags"`
 }
 
 type containerInspect struct {
@@ -97,10 +99,20 @@ func (c *Client) ContainersContext(ctx context.Context) ([]groups.Container, err
 	var images []imageSummary
 	imageDigests := make(map[string][]string)
 	imageCreatedAt := make(map[string]int64)
+	localTags := make(map[string]string)
 	if err := c.get(ctx, prefix+"/images/json?all=1&digests=1", &images); err == nil {
 		for _, image := range images {
 			imageDigests[image.ID] = image.RepoDigests
 			imageCreatedAt[image.ID] = image.Created
+			for _, tag := range image.RepoTags {
+				if key := updates.PublicTagKey(tag); key != "" {
+					if id, exists := localTags[key]; exists && id != image.ID {
+						localTags[key] = "" // Ambiguous inventory cannot prove a local target.
+					} else {
+						localTags[key] = image.ID
+					}
+				}
+			}
 		}
 	}
 
@@ -125,6 +137,7 @@ func (c *Client) ContainersContext(ctx context.Context) ([]groups.Container, err
 			Project:                 summary.Labels[composeProjectLabel],
 			Service:                 summary.Labels[composeServiceLabel],
 			Image:                   summary.Image,
+			ImageID:                 summary.ImageID,
 			State:                   state,
 			RepoDigests:             imageDigests[summary.ImageID],
 			ImageCreatedAt:          imageCreatedAt[summary.ImageID],
@@ -143,6 +156,20 @@ func (c *Client) ContainersContext(ctx context.Context) ([]groups.Container, err
 		if strings.HasPrefix(summary.Image, "sha256:") && inspect.Config.Image != "" {
 			container.Image = inspect.Config.Image
 		}
+		// A Services snapshot uses stdin and an immutable image ID. Recover
+		// the original Compose source and configured tag, not the running ID.
+		if container.ComposeConfigFilesLabel == "-" && container.Project != "" && container.Service != "" &&
+			strings.HasPrefix(summary.ImageID, "sha256:") &&
+			(inspect.Config.Image == summary.ImageID || inspect.Config.Image == strings.TrimPrefix(summary.ImageID, "sha256:")) {
+			files, ref := summary.Labels[groups.PinnedComposeFilesLabel], summary.Labels[groups.PinnedComposeImageLabel]
+			if files != "" && updates.PublicTagKey(ref) != "" {
+				container.ComposeWorkingDir = summary.Labels[groups.PinnedComposeWorkingDirLabel]
+				container.ComposeConfigFilesLabel = files
+				container.ComposeConfigFiles = splitConfigFiles(files)
+				container.Image = ref
+			}
+		}
+		container.LocalImageID = localTags[updates.PublicTagKey(container.Image)]
 		container.StartedAt = inspect.State.StartedAt
 		container.ExitCode = inspect.State.ExitCode
 		container.OOMKilled = inspect.State.OOMKilled

@@ -11,8 +11,8 @@ import (
 
 // UpdateProjectVerified validates the complete project, pulls first, records the
 // pulled immutable image IDs, and verifies every selected replacement against
-// them. No temporary Compose file is used: it would contaminate the persistent
-// config_files labels and make the next update unsafe/unresolvable.
+// them. Explicit source changes apply a private snapshot without creating a
+// temporary Compose file or trusting a mutable tag at container creation.
 // It is used only inside the independent operation helper.
 func (u *Updater) UpdateProjectVerified(ctx context.Context, containers []groups.Container, imageID func(string) (string, error), verify func(groups.Container, string) error) error {
 	u.mu.Lock()
@@ -36,7 +36,11 @@ func (u *Updater) UpdateProjectVerified(ctx context.Context, containers []groups
 		}
 
 	}
-	plan, runtime, err := u.networkPlan(ctx, directory, args, containers)
+	snapshot, err := readComposeSnapshot(ctx, u.runner, directory, args)
+	if err != nil {
+		return err
+	}
+	plan, runtime, err := u.networkPlan(ctx, snapshot, containers)
 	if err != nil {
 		return err
 	}
@@ -44,6 +48,60 @@ func (u *Updater) UpdateProjectVerified(ctx context.Context, containers []groups
 	for _, c := range containers {
 		members[c.Service] = c
 	}
+	selection, explicit := ctx.Value(imageSelectionKey{}).(ImageSelection)
+	reviewedScope := plan
+	var noRestart bool
+	var input []byte
+	if explicit {
+		plan, noRestart, err = u.prepareImageSelection(ctx, directory, args, containers, snapshot, plan, runtime, selection, imageID)
+		if err == nil && !noRestart {
+			input, err = pinnedSnapshot(snapshot, members[selection.Service], plan.Services[0].ExpectedImage)
+		}
+	} else {
+		err = u.resolveUpdateImages(ctx, directory, args, members, &plan, imageID)
+	}
+	if err != nil {
+		return err
+	}
+	if err := runtime.Persist(plan); err != nil {
+		return fmt.Errorf("persist execution plan: %w", err)
+	}
+	if explicit {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := u.revalidateImageSelection(ctx, directory, args, containers, snapshot, reviewedScope, runtime, plan.Services[0]); err != nil {
+			return err
+		}
+		image, err := imageID(selection.Reference)
+		if err != nil {
+			return err
+		}
+		if image != plan.Services[0].ExpectedImage {
+			return fmt.Errorf("image tag changed before applying; review again")
+		}
+		if noRestart {
+			reportProgress(ctx, "Selected image is already running; no container was restarted")
+			return ctx.Err()
+		}
+		if runtime.CheckNamespaceConsumers == nil {
+			return fmt.Errorf("daemon namespace inventory is not configured")
+		}
+		if err := runtime.CheckNamespaceConsumers(ctx, plan.Services[0].OldID); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	reportProgress(ctx, "phase: applying")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return u.applyPlan(ctx, directory, args, members, plan, runtime, verify, input)
+}
+
+func (u *Updater) resolveUpdateImages(ctx context.Context, directory string, args []string, members map[string]groups.Container, plan *UpdatePlan, imageID func(string) (string, error)) error {
 	// Check unchanged dependents before pulling too: tag aliases must not silently
 	// upgrade a service selected only for namespace repair.
 	checkUnchanged := func() error {
@@ -87,16 +145,10 @@ func (u *Updater) UpdateProjectVerified(ctx context.Context, containers []groups
 		}
 		p.ExpectedImage = image
 	}
-	if err := checkUnchanged(); err != nil {
-		return err
-	}
-	if err := runtime.Persist(plan); err != nil {
-		return fmt.Errorf("persist execution plan: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	reportProgress(ctx, "phase: applying")
+	return checkUnchanged()
+}
+
+func (u *Updater) applyPlan(ctx context.Context, directory string, args []string, members map[string]groups.Container, plan UpdatePlan, runtime NetworkRuntime, verify func(groups.Container, string) error, snapshot []byte) error {
 	// Stop consumers before their namespace is removed. Leave intentionally
 	// stopped services untouched; a later explicit Compose up can reconcile them.
 	for i := len(plan.Services) - 1; i >= 0; i-- {
@@ -121,8 +173,14 @@ func (u *Updater) UpdateProjectVerified(ctx context.Context, containers []groups
 		if !p.Running {
 			continue
 		}
-		apply := append(append([]string{}, args...), "up", "-d", "--no-deps", "--force-recreate", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "300", p.Service)
-		if err := u.runner.Run(ctx, directory, apply); err != nil {
+		apply := []string{"up", "-d", "--no-deps", "--force-recreate", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "300"}
+		var err error
+		if snapshot != nil {
+			err = u.runSnapshot(ctx, directory, args, snapshot, append(apply, "--remove-orphans=false", p.Service)...)
+		} else {
+			err = u.runner.Run(ctx, directory, append(append(append([]string{}, args...), apply...), p.Service))
+		}
+		if err != nil {
 			return err
 		}
 		reportProgress(ctx, "phase: verifying")

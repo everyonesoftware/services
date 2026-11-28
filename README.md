@@ -103,6 +103,8 @@ Services checks public Docker Hub and GHCR image tags at startup and periodicall
 
 Unsupported registries, digest-pinned images, missing repository digests, and registry failures are explicitly distinguished from an up-to-date image. Private-registry authentication is not supported. Updates to a different tag, such as moving from `1` to `2`, require editing your Compose configuration yourself.
 
+On a running container's **Image** panel, **Change image…** lets you request the current image for its configured Docker Hub or GHCR tag even when the running repository digest is unknown. Choose the registry or, when a different copy of the tag is already on disk, that exact local image without pulling. Only the reviewed Compose service is authorized; if any other running containers would need recreation, Services stops before applying the change. If the target already matches the running image, nothing is restarted. Follow the operation in **Docker activity**.
+
 Choose **Review update** on a Compose group to see the changed services and digests, then explicitly confirm the update. The server plans one durable operation for the changed running Compose services and any network-sharing dependents:
 
 1. Validate the project's paths, privately resolve Compose configuration, inspect current Engine identities and namespace relationships, and reject ambiguous or unsafe plans.

@@ -2,6 +2,7 @@ package composeupdate
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -386,6 +387,23 @@ func (r execRunner) Run(ctx context.Context, workingDir string, composeArgs []st
 	output.Wait()
 	if runErr != nil {
 		return fmt.Errorf("docker compose command failed: %w", runErr)
+	}
+	return nil
+}
+
+// RunInput keeps the resolved configuration and both output streams private.
+func (r execRunner) RunInput(ctx context.Context, workingDir string, composeArgs []string, input []byte) error {
+	if r.dockerSocket == "" || !path.IsAbs(r.dockerSocket) {
+		return fmt.Errorf("Docker socket path must be absolute")
+	}
+	args := append([]string{"--host", "unix://" + r.dockerSocket, "compose"}, composeArgs...)
+	command := exec.CommandContext(ctx, "docker", args...)
+	command.Dir = workingDir
+	command.Env = composeEnvironment(os.Environ())
+	command.WaitDelay = time.Second
+	command.Stdin = bytes.NewReader(input)
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("private Compose snapshot command failed: %w", err)
 	}
 	return nil
 }

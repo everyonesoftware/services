@@ -15,6 +15,9 @@ import { ContainerDetail, ServiceDetail } from './ServiceDetails.tsx'
 import { Breadcrumb } from './Breadcrumb.tsx'
 import { serviceHref, serviceRoute } from './navigation.ts'
 import { UpdateDialog } from './UpdateDialog.tsx'
+import { ImageChangeDialog } from './ImageChangeDialog.tsx'
+import { canChangeImage } from './imageChange.ts'
+import type { ImageChangeTarget } from './imageChange.ts'
 import { DockerActivity } from './DockerActivity.tsx'
 import { ActivityFeed } from './ActivityFeed.tsx'
 import { PageHeader } from './PageHeader.tsx'
@@ -102,6 +105,9 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
   const [checking, setChecking] = useState(false)
   // A fresh wrapper identifies each review, including reopening the same project.
   const [updateTarget, setUpdateTarget] = useState<{ project: Project } | null>(null)
+  const [imageTarget, setImageTarget] = useState<ImageChangeTarget | null>(null)
+  const [imagePending, setImagePending] = useState(false)
+  const [imageReceipt, setImageReceipt] = useState<{ hash: string; project: string } | null>(null)
   const checkLock = useRef(false)
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null)
   const [hash, setHash] = useState(() => typeof window === 'undefined' ? '' : window.location.hash)
@@ -113,7 +119,7 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
       // Capture before React swaps a long list for a shorter page and clamps its scroll.
       scrollPositions.current.set(currentKey, document.getElementById('page-content')?.scrollTop ?? 0)
       currentKey = window.location.hash || '#monitor'
-      setHash(window.location.hash); setUpdateTarget(null); setIconTarget(null)
+      setHash(window.location.hash); setUpdateTarget(null); setImageTarget(null); setIconTarget(null)
     }
     window.addEventListener('hashchange', changed)
     return () => window.removeEventListener('hashchange', changed)
@@ -148,6 +154,12 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
   const snoozedMissing = missingIncidents.filter(incident => isSnoozed(incident.snoozedUntil, now))
   const events = monitor?.events ?? []
   const refresh = () => { projectsRequest.refresh(); monitorRequest.refresh(); operationsRequest.refresh(); iconsRequest.refresh(); publishersRequest.refresh() }
+  const operationAccepted = (operation?: Operation) => {
+    if (operation) setAcceptedOperations(current => [...current.filter(item => item.id !== operation.id), operation])
+    refresh()
+  }
+  const imageProject = imageTarget && projects.find(project => project.name === imageTarget.project)
+  const currentImageContainer = imageProject && !imageProject.updateState ? imageProject.containers.find(container => container.id === imageTarget?.id) : undefined
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 5_000); return () => window.clearInterval(timer) }, [])
 
   const resolve = (targets: Incident[], trigger: HTMLElement | null) => {
@@ -182,6 +194,7 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
   }
 
   const feedback = <>
+    {imageReceipt?.hash === hash && <div className="notice image-change-accepted"><span role="status">Image change accepted for {imageReceipt.project}.</span><a href="#activity">Open Docker activity</a></div>}
     {notice && <div role={notice.error ? 'alert' : 'status'} className={`notice resolution-notice ${notice.error ? 'danger' : ''}`}><span>{notice.text}</span>{undoToken && <button type="button" className="button secondary" disabled={undoPending || resolutionPending || !connected} onClick={() => void undo()}>{undoPending ? 'Undoing…' : 'Undo'}</button>}</div>}
     {!connected && <p className={`notice ${connection === 'connecting' ? '' : 'danger'}`} role={connection === 'connecting' ? 'status' : 'alert'}>{connection === 'connecting' ? 'Connecting…' : `Monitoring interrupted: ${error || monitor?.error || (connection === 'stale' ? 'Monitoring data is stale.' : 'Engine disconnected.')}. Last observed data is shown; current state cannot be confirmed.`}</p>}
   </>
@@ -191,6 +204,12 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
     onResolve: (container: Container, trigger: HTMLElement) => { const incident = missingIncidents.find(item => item.project === project.name && item.name === container.name && item.service === (container.service || '')); if (incident) resolve([incident], trigger) },
     resolveDisabled: !connected || undoPending || resolutionPending,
     actionsDisabled: !connected || checking || updateTarget !== null || resolutionTarget !== null || undoPending,
+    imageChangeDisabled: imagePending || projectsRequest.refreshing || !!iconTarget,
+    onChangeImage: (container: Container, trigger: HTMLButtonElement) => {
+      if (!connected || project.updateState || projectsRequest.refreshing || imagePending || imageTarget || updateTarget || iconTarget || resolutionTarget || checking || undoPending || !canChangeImage(project, container)) return
+      setImageReceipt(null)
+      setImageTarget({ project: project.name, id: container.id, service: container.service, reference: container.image, runningImageId: container.imageId, localImageId: container.localImageId, trigger })
+    },
     events, eventsLoading: monitorRequest.loading, eventsError, feedback,
   })
   const detailFallback = (title: string, explanation: string, retry = false) => <main className="workspace service-detail"><Breadcrumb parentProject={route.kind === 'service' && route.container !== undefined ? route.project : undefined} /><PageHeader title={title} />{feedback}<div className="empty-state"><p>{explanation}</p>{retry && <button className="button secondary" onClick={projectsRequest.refresh}>Try again</button>}<a className="button secondary" href={route.kind === 'service' && route.container ? serviceHref(route.project) : '#monitor'}>{route.kind === 'service' && route.container ? 'Back to service' : 'Back to Monitor'}</a></div></main>
@@ -232,6 +251,10 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
     </main>}
     {resolutionTarget && <ResolutionDialog target={resolutionTarget} connected={connected} onClose={() => setResolutionTarget(null)} onPending={resolutionBusy} onResolved={token => { setUndoToken(token); setNotice({ text: 'Resolution applied. Docker resources unchanged.', error: false }); projectsRequest.refresh(); monitorRequest.refresh() }} />}
     {iconTarget && <IconDialog target={iconTarget} available={iconsAvailable} onClose={() => setIconTarget(null)} onSaved={(next, reset) => { iconsRequest.replace(next); setNotice({ text: reset ? 'Default icon restored.' : 'Icon saved locally.', error: false }) }} />}
-    {updateTarget && <UpdateDialog key={updateTarget.project.name} project={updateTarget.project} onClose={() => setUpdateTarget(current => current === updateTarget ? null : current)} onUpdated={operation => { if (operation) setAcceptedOperations(current => [...current.filter(item => item.id !== operation.id), operation]); refresh() }} engineBusy={engineBusy} />}
+    {updateTarget && <UpdateDialog key={updateTarget.project.name} project={updateTarget.project} onClose={() => setUpdateTarget(current => current === updateTarget ? null : current)} onUpdated={operationAccepted} engineBusy={engineBusy} />}
+    {imageTarget && <ImageChangeDialog target={imageTarget} current={currentImageContainer} connected={connected && !projectsRequest.refreshing && activePage === 'monitor'} onClose={() => setImageTarget(current => current === imageTarget ? null : current)} onPending={setImagePending} onAccepted={operation => {
+      setImageReceipt({ hash, project: operation.project })
+      operationAccepted(operation)
+    }} onFailed={refresh} />}
   </AppShell>
 }

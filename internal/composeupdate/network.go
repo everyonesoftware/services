@@ -33,8 +33,9 @@ type UpdatePlan struct {
 	Services []PlannedService `json:"services"`
 }
 type NetworkRuntime struct {
-	Inspect func(context.Context, string) (NetworkContainer, error)
-	Persist func(UpdatePlan) error
+	Inspect                 func(context.Context, string) (NetworkContainer, error)
+	Persist                 func(UpdatePlan) error
+	CheckNamespaceConsumers func(context.Context, string) error
 }
 type networkRuntimeKey struct{}
 
@@ -49,43 +50,49 @@ type resolvedService struct {
 	Image         string `json:"image"`
 	NetworkMode   string `json:"network_mode"`
 	ContainerName string `json:"container_name"`
-	Scale         *int   `json:"scale"`
-	Deploy        struct {
+	Volumes       []struct {
+		Type string `json:"type"`
+	} `json:"volumes"`
+	PreStart json.RawMessage `json:"pre_start"`
+	Scale    *int            `json:"scale"`
+	Deploy   struct {
 		Replicas *int `json:"replicas"`
 	} `json:"deploy"`
 }
 
-func (u *Updater) networkPlan(ctx context.Context, directory string, args []string, containers []groups.Container) (UpdatePlan, NetworkRuntime, error) {
+func (u *Updater) networkPlan(ctx context.Context, snapshot composeSnapshot, containers []groups.Container) (UpdatePlan, NetworkRuntime, error) {
 	fail := func(err error) (UpdatePlan, NetworkRuntime, error) { return UpdatePlan{}, NetworkRuntime{}, err }
 	runtime, ok := ctx.Value(networkRuntimeKey{}).(NetworkRuntime)
 	if !ok || runtime.Inspect == nil || runtime.Persist == nil {
 		return fail(fmt.Errorf("network-aware runtime is not configured"))
 	}
-	output, ok := u.runner.(privateOutputRunner)
-	if !ok {
-		return fail(fmt.Errorf("private Compose config reader is not configured"))
-	}
-	data, err := output.Output(ctx, directory, append(append([]string{}, args...), "config", "--format", "json"))
-	if err != nil {
-		return fail(fmt.Errorf("resolve Compose config failed"))
-	}
-	var config struct {
-		Services map[string]resolvedService `json:"services"`
-	}
-	if json.Unmarshal(data, &config) != nil || len(config.Services) == 0 {
+	var services map[string]resolvedService
+	if json.Unmarshal(snapshot["services"], &services) != nil || len(services) == 0 {
 		return fail(fmt.Errorf("invalid resolved Compose config"))
 	}
 	byName := map[string]groups.Container{}
 	observed := map[string]NetworkContainer{}
 	providers := map[string]string{}
 	selected := map[string]bool{}
+	selection, explicit := ctx.Value(imageSelectionKey{}).(ImageSelection)
 	for _, c := range containers {
 		if _, exists := byName[c.Service]; exists {
 			return fail(fmt.Errorf("ambiguous Compose service %s", c.Service))
 		}
-		cfg, exists := config.Services[c.Service]
+		cfg, exists := services[c.Service]
 		if !exists || cfg.Image == "" || cfg.Image != c.Image {
 			return fail(fmt.Errorf("Compose image configuration drift for %s", c.Service))
+		}
+		if explicit && c.Service == selection.Service {
+			// These can fetch or start additional images despite --pull never.
+			for _, volume := range cfg.Volumes {
+				if volume.Type == "image" {
+					return fail(fmt.Errorf("image-backed volume not supported for an explicit image change"))
+				}
+			}
+			if len(cfg.PreStart) != 0 && string(cfg.PreStart) != "null" && string(cfg.PreStart) != "[]" {
+				return fail(fmt.Errorf("pre-start hooks not supported for an explicit image change"))
+			}
 		}
 		actual, e := runtime.Inspect(ctx, c.ID)
 		if e != nil {
@@ -101,7 +108,7 @@ func (u *Updater) networkPlan(ctx context.Context, directory string, args []stri
 		}
 	}
 	for name, c := range byName {
-		mode := config.Services[name].NetworkMode
+		mode := services[name].NetworkMode
 		actual := observed[name]
 		provider := ""
 		switch {
@@ -113,7 +120,7 @@ func (u *Updater) networkPlan(ctx context.Context, directory string, args []stri
 		case strings.HasPrefix(mode, "container:"):
 			ref := strings.TrimPrefix(mode, "container:")
 			for n, candidate := range byName {
-				if ref == strings.TrimPrefix(candidate.Name, "/") || ref == config.Services[n].ContainerName {
+				if ref == strings.TrimPrefix(candidate.Name, "/") || ref == services[n].ContainerName {
 					if provider != "" {
 						return fail(fmt.Errorf("ambiguous namespace provider for %s", name))
 					}
@@ -197,7 +204,7 @@ func (u *Updater) networkPlan(ctx context.Context, directory string, args []stri
 		if !affected[n] {
 			continue
 		}
-		cfg := config.Services[n]
+		cfg := services[n]
 		if cfg.Scale != nil && cfg.Deploy.Replicas != nil && *cfg.Scale != *cfg.Deploy.Replicas {
 			return fail(fmt.Errorf("conflicting replica declarations for %s", n))
 		}
@@ -221,43 +228,74 @@ func (u *Updater) networkPlan(ctx context.Context, directory string, args []stri
 // containers. Compose versions emit either a JSON array or a stream of objects.
 // The sole member must be the exact container whose identity we verified.
 func (u *Updater) verifyServiceCardinality(ctx context.Context, directory string, args []string, project, service, id string) error {
+	members, err := u.readInventory(ctx, directory, args, service)
+	if err != nil {
+		return fmt.Errorf("%s: %w", service, err)
+	}
+	if len(members) != 1 || members[0] != (inventoryMember{ID: id, Project: project, Service: service}) {
+		return fmt.Errorf("replica cardinality or identity mismatch for %s: require exactly the verified container", service)
+	}
+	return nil
+}
+
+func (u *Updater) verifyProjectInventory(ctx context.Context, directory string, args []string, expected []groups.Container) error {
+	actual, err := u.readInventory(ctx, directory, args)
+	if err != nil {
+		return err
+	}
+	remaining := make(map[inventoryMember]bool, len(expected))
+	for _, c := range expected {
+		remaining[inventoryMember{ID: c.ID, Project: c.Project, Service: c.Service}] = true
+	}
+	for _, m := range actual {
+		if !remaining[m] {
+			return fmt.Errorf("Compose project inventory changed; review again")
+		}
+		delete(remaining, m)
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("Compose project inventory changed; review again")
+	}
+	return nil
+}
+
+type inventoryMember struct {
+	ID      string `json:"ID"`
+	Project string `json:"Project"`
+	Service string `json:"Service"`
+}
+
+func (u *Updater) readInventory(ctx context.Context, directory string, args []string, services ...string) ([]inventoryMember, error) {
 	output, ok := u.runner.(privateOutputRunner)
 	if !ok {
-		return fmt.Errorf("private Compose inventory reader is not configured")
+		return nil, fmt.Errorf("private Compose inventory reader is not configured")
 	}
-	data, err := output.Output(ctx, directory, append(append([]string{}, args...), "ps", "--all", "--format", "json", "--no-trunc", service))
+	command := append(append([]string{}, args...), "ps", "--all", "--format", "json", "--no-trunc")
+	data, err := output.Output(ctx, directory, append(command, services...))
 	if err != nil {
-		return fmt.Errorf("read Compose replica inventory failed for %s", service)
+		return nil, fmt.Errorf("read Compose replica inventory failed")
 	}
-	type member struct {
-		ID      string `json:"ID"`
-		Project string `json:"Project"`
-		Service string `json:"Service"`
-	}
-	var members []member
+	var members []inventoryMember
 	data = bytes.TrimSpace(data)
 	if bytes.HasPrefix(data, []byte("[")) {
 		if json.Unmarshal(data, &members) != nil {
-			return fmt.Errorf("invalid Compose replica inventory for %s", service)
+			return nil, fmt.Errorf("invalid Compose replica inventory")
 		}
 	} else {
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		for {
-			var m member
+			var m inventoryMember
 			err := decoder.Decode(&m)
 			if err == io.EOF {
 				break
 			}
 			if err != nil {
-				return fmt.Errorf("invalid Compose replica inventory for %s", service)
+				return nil, fmt.Errorf("invalid Compose replica inventory")
 			}
 			members = append(members, m)
 		}
 	}
-	if len(members) != 1 || members[0].ID != id || members[0].Project != project || members[0].Service != service {
-		return fmt.Errorf("replica cardinality or identity mismatch for %s: require exactly the verified container", service)
-	}
-	return nil
+	return members, nil
 }
 
 func verifyNamespace(ctx context.Context, r NetworkRuntime, c NetworkContainer, provider NetworkContainer) error {

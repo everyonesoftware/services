@@ -1,4 +1,4 @@
-import type { Icon, IconList, IconTarget, Operation, ResolutionDecision, UpdateEvent } from './types.ts'
+import type { Icon, IconList, IconTarget, ImageChangeRequest, Operation, ResolutionDecision, UpdateEvent } from './types.ts'
 
 async function resolutionRequest<T>(path: string, body: unknown, read: (response: Response) => Promise<T>, fetcher: typeof fetch, timeoutMs: number): Promise<T> {
   const controller = new AbortController()
@@ -92,6 +92,32 @@ export async function updateProject(name: string, fetcher: typeof fetch = fetch,
   }
   try { return await Promise.race([operation(), timeout]) }
   finally { clearTimeout(timer) }
+}
+
+export async function changeContainerImage(id: string, project: string, body: ImageChangeRequest, key: string, fetcher: typeof fetch = fetch, timeoutMs = 12_000): Promise<Operation> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const uncertain = 'Image change acceptance is unconfirmed. Check Docker activity before trying again.'
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => { reject(new Error(uncertain)); controller.abort() }, timeoutMs)
+  })
+  const submit = async () => {
+    const response = await fetcher(`/api/containers/${encodeURIComponent(id)}/image-change`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(body), signal: controller.signal,
+    })
+    if (response.status >= 400 && response.status < 500 && response.status !== 408) {
+      return { rejection: (await response.text()).trim() || `Image change rejected (${response.status}).` } as const
+    }
+    const receipt = response.status === 202 ? await response.json() as Operation : null
+    if (!receipt?.id || typeof receipt.id !== 'string' || receipt.project !== project || receipt.target !== id || receipt.action !== 'change image' || !['queued', 'running', 'complete', 'error'].includes(receipt.state) || !Array.isArray(receipt.messages) || !receipt.messages.every(message => typeof message === 'string')) throw new Error(uncertain)
+    return { receipt } as const
+  }
+  let result: Awaited<ReturnType<typeof submit>>
+  try { result = await Promise.race([submit(), timeout]) }
+  catch { throw new Error(uncertain) }
+  finally { clearTimeout(timer) }
+  if (result.rejection !== undefined) throw new Error(`${result.rejection} Open a new review before trying again.`)
+  return result.receipt
 }
 
 export async function consumeUpdateStream(response: Response, onEvent: (event: UpdateEvent) => void, signal?: AbortSignal): Promise<void> {

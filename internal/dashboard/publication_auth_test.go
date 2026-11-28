@@ -113,7 +113,7 @@ func TestPublicationCredentialDoesNotAuthorizeDashboardActions(t *testing.T) {
 	if err := server.ConfigurePublicationNotifications(notificationToken, []string{"ghcr.io/acme/app"}, receiver); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"/api/updates/check", "/api/projects/app/update", "/api/containers/id/update", "/api/containers/id/pull"} {
+	for _, path := range []string{"/api/updates/check", "/api/projects/app/update", "/api/containers/id/update", "/api/containers/id/pull", "/api/containers/id/image-change"} {
 		request := httptest.NewRequest("POST", "http://localhost"+path, nil)
 		request.Header.Set("Authorization", "Bearer "+notificationToken)
 		response := httptest.NewRecorder()

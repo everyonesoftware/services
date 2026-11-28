@@ -31,6 +31,12 @@ type ImagePublication struct {
 }
 
 // Container is the Docker data needed for project health and image-update status.
+const (
+	PinnedComposeWorkingDirLabel = "io.services.image-change.working-dir"
+	PinnedComposeFilesLabel      = "io.services.image-change.config-files"
+	PinnedComposeImageLabel      = "io.services.image-change.configured-image"
+)
+
 type Container struct {
 	UpdatePublication   *ImagePublication `json:"updatePublication,omitempty"`
 	UpdateStatus        string            `json:"updateStatus,omitempty"`
@@ -51,6 +57,9 @@ type Container struct {
 	Project                 string   `json:"project"`
 	Service                 string   `json:"service"`
 	Image                   string   `json:"image"`
+	ImageID                 string   `json:"imageId,omitempty"`
+	LocalImageID            string   `json:"localImageId,omitempty"`
+	ImageChangeAvailable    bool     `json:"imageChangeAvailable,omitempty"`
 	ImageCreatedAt          int64    `json:"imageCreatedAt,omitempty"`
 	State                   string   `json:"state"`
 	Health                  string   `json:"health,omitempty"`

@@ -57,6 +57,15 @@ func parseReference(image string) (imageReference, error) {
 	return imageReference{registry: registry, apiHost: apiHost, repository: repository, tag: tag}, nil
 }
 
+// PublicTagKey normalizes a mutable Docker Hub or GHCR tag for matching Engine metadata.
+func PublicTagKey(image string) string {
+	ref, err := parseReference(image)
+	if err != nil {
+		return ""
+	}
+	return ref.key()
+}
+
 func splitName(name string) (string, string, error) {
 	if name == "" || strings.ContainsAny(name, "\\?#") {
 		return "", "", errUnsupportedImage

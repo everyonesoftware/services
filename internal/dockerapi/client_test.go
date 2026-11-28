@@ -19,7 +19,7 @@ func TestContainersReadsComposeLabelsAndHealthFromEngine(t *testing.T) {
 			if r.URL.Query().Get("digests") != "1" {
 				t.Errorf("images query = %q, want digests=1", r.URL.RawQuery)
 			}
-			_, _ = w.Write([]byte(`[{"Id":"sha256:image","Created":1700000000,"RepoDigests":["jellyfin/jellyfin@sha256:manifest"]},{"Id":"sha256:other"}]`))
+			_, _ = w.Write([]byte(`[{"Id":"sha256:image","Created":1700000000,"RepoDigests":["jellyfin/jellyfin@sha256:manifest"]},{"Id":"sha256:other","RepoTags":["docker.io/jellyfin/jellyfin:latest"]}]`))
 		case "/v1.47/containers/abc/json":
 			_, _ = w.Write([]byte(`{"Config":{"Image":"nginx:latest"},"State":{"Status":"running","Health":{"Status":"healthy"}}}`))
 		default:
@@ -42,6 +42,9 @@ func TestContainersReadsComposeLabelsAndHealthFromEngine(t *testing.T) {
 	}
 	if got.Image != "jellyfin/jellyfin:latest" {
 		t.Fatalf("container image = %q, want jellyfin/jellyfin:latest", got.Image)
+	}
+	if got.ImageID != "sha256:image" || got.LocalImageID != "sha256:other" {
+		t.Fatalf("running ID %q, local tag ID %q", got.ImageID, got.LocalImageID)
 	}
 	if len(got.RepoDigests) != 1 || got.RepoDigests[0] != "jellyfin/jellyfin@sha256:manifest" {
 		t.Fatalf("container repo digests = %v, want the running image's repository digest", got.RepoDigests)

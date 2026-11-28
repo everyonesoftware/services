@@ -19,6 +19,9 @@ export type Container = {
   project?: string
   service?: string
   image?: string
+  imageId?: string
+  localImageId?: string
+  imageChangeAvailable?: boolean
   state: string
   health?: string
   monitorStatus?: string
@@ -38,6 +41,9 @@ export type Container = {
   updatePublication?: ImagePublication
 }
 export type Project = { name: string; status: string; updateAvailable?: boolean; updateState?: 'queued' | 'running' | 'refreshing'; containers: Container[] }
+export type ImageChangeRequest = { reference: string; runningImageId: string } & (
+  { source: 'registry' } | { source: 'local'; localImageId: string }
+)
 export type Incident = { id: string; project: string; service: string; name: string; status: string; reason: string; since: string; snoozedUntil?: string }
 export type ResolutionAction = 'forget' | 'replace' | 'snooze'
 export type ResolutionDecision = { incidentId: string; since: string; action: ResolutionAction; replacementId?: string; snoozeSeconds?: 900 | 3600 | 86400; snoozedUntil?: string }
@@ -52,6 +58,7 @@ export type Operation = {
   id: string
   project: string
   action: string
+  target?: string
   state: 'queued' | 'running' | 'complete' | 'error'
   phase?: string
   selfUpdate?: boolean

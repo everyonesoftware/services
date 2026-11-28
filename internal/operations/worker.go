@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"services/internal/composeupdate"
 	"services/internal/groups"
+	"services/internal/updates"
 )
 
 type Source interface {
@@ -32,6 +34,8 @@ type Executor struct {
 	Storage          StorageMount
 	Project, Service string
 }
+
+var reviewedImageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 func (w *Executor) Execute(parent context.Context, id string) (result error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Minute)
@@ -91,13 +95,16 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 		}
 	}
 	containers = selectedProject
-	if w.Checker == nil {
-		return errors.New("fresh registry checking is not configured")
+	chooseSource := o.Action == ChangeImageAction
+	if !chooseSource {
+		if w.Checker == nil {
+			return errors.New("fresh registry checking is not configured")
+		}
+		if err = w.Checker.CheckNow(ctx, containers); err != nil {
+			return fmt.Errorf("fresh registry preflight: %w", err)
+		}
+		w.Checker.Apply(containers)
 	}
-	if err = w.Checker.CheckNow(ctx, containers); err != nil {
-		return fmt.Errorf("fresh registry preflight: %w", err)
-	}
-	w.Checker.Apply(containers)
 	members := []groups.Container{}
 	var target *groups.Container
 	for _, c := range containers {
@@ -127,7 +134,23 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 			progress("phase: pulling")
 			return w.Updater.Pull(ctx, *target)
 		}
-		if o.Action != "update" {
+		if chooseSource {
+			intent := o.ImageChange
+			if o.Project == w.Project || target.OneShot || w.Project == "" {
+				return errors.New("target is not eligible for an explicit image change")
+			}
+			if intent == nil || !reviewedImageID.MatchString(intent.RunningImageID) || updates.PublicTagKey(intent.Reference) == "" ||
+				!(intent.Source == "local" && reviewedImageID.MatchString(intent.LocalImageID) || intent.Source == "registry" && intent.LocalImageID == "") {
+				return errors.New("invalid reviewed image change")
+			}
+			if target.Image != intent.Reference {
+				return errors.New("configured image changed; review again")
+			}
+			ctx = composeupdate.WithImageSelection(ctx, composeupdate.ImageSelection{
+				Source: intent.Source, Service: target.Service, Reference: intent.Reference,
+				RunningImageID: intent.RunningImageID, LocalImageID: intent.LocalImageID,
+			})
+		} else if o.Action != "update" {
 			return errors.New("unknown operation action")
 		}
 		// Validate the whole project, but select only the explicitly requested service.
@@ -141,6 +164,7 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 	}
 	progress("Starting Compose " + o.Action + " for " + o.Project)
 	ctx = composeupdate.WithNetworkRuntime(ctx, composeupdate.NetworkRuntime{
+		CheckNamespaceConsumers: w.Engine.CheckNamespaceConsumers,
 		Inspect: func(ctx context.Context, reference string) (composeupdate.NetworkContainer, error) {
 			actual, err := w.Engine.Inspect(ctx, reference)
 			return composeupdate.NetworkContainer{ID: actual.ID, Image: actual.Image, Name: actual.Name,
@@ -159,8 +183,9 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 	})
 	err = w.Updater.UpdateProjectVerified(ctx, members, func(reference string) (string, error) {
 		image, err := w.Engine.ImageID(ctx, reference)
-		if err != nil {
-			return "", err
+		if err != nil || chooseSource {
+			// Explicit choices persist only the final, fully validated plan.
+			return image, err
 		}
 		for _, member := range members {
 			if self && member.Service == w.Service && member.UpdateAvailable && member.Image == reference {

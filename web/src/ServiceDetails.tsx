@@ -10,8 +10,9 @@ import './ServiceDetails.css'
 import { LogsDetailTabs } from './Logs.tsx'
 import { PublisherLinks } from './PublisherReconciliation.tsx'
 import { publishersForContainers } from './publisherReconciliation.ts'
+import { canChangeImage } from './imageChange.ts'
 
-type DetailProps = ProjectGroupProps & { events?: MonitorEvent[]; eventsLoading?: boolean; eventsError?: string; feedback?: ReactNode }
+type DetailProps = ProjectGroupProps & { events?: MonitorEvent[]; eventsLoading?: boolean; eventsError?: string; feedback?: ReactNode; onChangeImage?: (container: Container, trigger: HTMLButtonElement) => void; imageChangeDisabled?: boolean }
 const dateLabel = (value?: string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : 'Not reported'
 const currentContainer = (project: Project, container: Container): Container => project.updateState === 'refreshing' ? { ...container, updateAvailable: false, updatePublication: undefined, updateStatus: undefined, updateError: undefined, updateCheckedAt: undefined, proposedDigest: undefined } : container
 const observedStatus = (container: Container) => containerStatus(container) === 'missing' && isSnoozed(container.monitorSnoozedUntil) ? 'Missing · Snoozed' : containerStatus(container)
@@ -77,7 +78,24 @@ export function ContainerDetail({ container: rawContainer, ...props }: DetailPro
       <section className="detail-section" aria-labelledby="container-runtime-title"><div className="section-title"><h2 id="container-runtime-title">Runtime</h2></div><dl className="detail-panel container-facts runtime-facts"><Fact label="State">{container.state}</Fact><Fact label="Health check">{container.health || 'Not configured'}</Fact><Fact label="Restarts">{container.restartCount ?? 'Not reported'}</Fact><Fact label="Exit code">{container.exitCode ?? 'Not reported'}</Fact><Fact label="OOM killed">{container.oomKilled === undefined ? 'Not reported' : container.oomKilled ? 'Yes' : 'No'}</Fact><Fact label="Started">{dateLabel(container.startedAt)}</Fact></dl></section>
       <PublisherLinks connections={publishersForContainers(props.publishers ?? [], [container])} />
       <section className="detail-section health-output" aria-labelledby="container-health-title"><div className="section-title"><h2 id="container-health-title">Health output</h2><span className="section-note">Latest reported check</span></div><pre>{container.healthOutput || 'No health-check output reported.'}</pre></section>
-      <section className="detail-section" aria-labelledby="container-image-title"><div className="section-title"><h2 id="container-image-title">Image</h2></div><div className="detail-panel detail-image"><dl className="detail-facts"><Fact label="Image reference"><code>{container.image || 'Not reported'}</code></Fact><Fact label="Current digest"><code>{container.currentDigest || 'Not reported'}</code></Fact><Fact label="Update status">{project.updateState === 'refreshing' ? 'Refreshing' : container.updateStatus || (container.updateAvailable ? 'New image available' : 'No update reported')}</Fact><Fact label="Image checked">{dateLabel(container.updateCheckedAt)}</Fact></dl><PublicationDetails containers={[container]} />{container.updateError && <p className="notice danger">Image check: {container.updateError}</p>}</div>{container.updateAvailable && !project.updateState && <div className="detail-update-callout"><strong>Review this update through the collected service</strong><p>Affected containers are recreated together through Docker Compose.</p><ProjectUpdateButton {...props} /></div>}</section>
+      <section className="detail-section" aria-labelledby="container-image-title">
+        <div className="section-title"><h2 id="container-image-title">Image</h2></div>
+        <div className="detail-panel detail-image">
+          <dl className="detail-facts">
+            <Fact label="Configured image"><code>{container.image || 'Not reported'}</code></Fact>
+            <Fact label="Running image"><code>{container.imageId || 'Not reported'}</code></Fact>
+            <Fact label="Local copy of configured tag"><code>{container.localImageId || 'Not reported'}</code>{container.localImageId && container.imageId && <span className="image-change-tag-status"><StatusBadge status={container.localImageId === container.imageId ? 'Running' : 'Not running'} /></span>}</Fact>
+            <Fact label="Current digest"><code>{container.currentDigest || 'Not reported'}</code></Fact>
+            <Fact label="Update status">{project.updateState === 'refreshing' ? 'Refreshing' : !container.currentDigest && (container.imageId || container.updateStatus === 'unknown') ? 'Registry comparison is unknown' : container.updateStatus || (container.updateAvailable ? 'New image available' : 'No update reported')}</Fact>
+            <Fact label="Image checked">{dateLabel(container.updateCheckedAt)}</Fact>
+          </dl>
+          {!container.currentDigest && !!container.imageId && <p className="image-check-note">Docker did not report a repository digest for the running image.</p>}
+          <PublicationDetails containers={[container]} />
+          {container.updateError && <p className="notice danger">Image check: {container.updateError}</p>}
+          {canChangeImage(project, container) && props.onChangeImage && <button className="button primary image-change-panel-action" type="button" disabled={!!project.updateState || props.actionsDisabled || props.imageChangeDisabled} onClick={event => props.onChangeImage?.(container, event.currentTarget)}>Change image…</button>}
+        </div>
+        {container.updateAvailable && !project.updateState && <div className="detail-update-callout"><strong>Review this update through the collected service</strong><p>Affected containers are recreated together through Docker Compose.</p><ProjectUpdateButton {...props} /></div>}
+      </section>
     </div><aside>
       <section className="detail-section" aria-labelledby="container-details-title"><div className="section-title"><h2 id="container-details-title">Container details</h2></div><dl className="detail-panel detail-facts"><Fact label="Name"><code>{container.name}</code></Fact><Fact label="Container ID"><code>{container.id}</code></Fact><Fact label="Collected service"><a href={serviceHref(project.name)}>{project.name} ↗</a></Fact><Fact label="Compose service"><code>{container.service || 'Not reported'}</code></Fact>{isSnoozed(container.monitorSnoozedUntil) && <Fact label="Alerts snoozed until">{dateLabel(container.monitorSnoozedUntil)}</Fact>}</dl></section>
       <section className="detail-section container-siblings" aria-labelledby="container-siblings-title"><div className="section-title"><h2 id="container-siblings-title">Other containers</h2></div><div className="service-containers">{siblings.map(sibling => <ContainerLink key={sibling.name} {...props} container={sibling} />)}</div>{siblings.length === 0 && <p className="detail-empty">Only container in this service.</p>}</section>

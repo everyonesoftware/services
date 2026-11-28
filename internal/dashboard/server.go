@@ -136,6 +136,7 @@ func newWithActionsAndOrigin(source ContainerSource, updates UpdateApplier, upda
 	s.mux.HandleFunc("GET /api/version", s.versionInfo)
 	s.mux.HandleFunc("POST /api/containers/{id}/pull", s.pullContainer)
 	s.mux.HandleFunc("POST /api/containers/{id}/update", s.updateContainer)
+	s.mux.HandleFunc("POST /api/containers/{id}/image-change", s.changeImage)
 	s.mux.Handle("GET /", http.FileServer(http.Dir("web/dist")))
 	return s
 }
@@ -226,7 +227,7 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(struct {
 		Projects []groups.Project `json:"projects"`
-	}{Projects: groups.Aggregate(containers)})
+	}{Projects: s.imageChangeProjects(containers)})
 }
 
 func (s *Server) pullContainer(w http.ResponseWriter, r *http.Request) {

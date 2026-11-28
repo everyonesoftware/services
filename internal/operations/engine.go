@@ -82,6 +82,8 @@ type Inspect struct {
 	}
 	HostConfig struct {
 		NetworkMode string
+		PidMode     string
+		IpcMode     string
 		GroupAdd    []string
 	}
 	Mounts []struct {
