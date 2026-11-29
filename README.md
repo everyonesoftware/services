@@ -5,13 +5,15 @@ A home-server monitoring console for one Docker Engine. Problems are shown first
 <!-- current-downloads:start -->
 ## Current downloads
 
-Each platform retains its independently published version. Native installers will appear here only after their publication is verified.
+Each platform links to its latest verified publication. Unchanged platforms retain their existing version.
 
 | Platform | Version | Download | Status |
 | --- | --- | --- | --- |
-| Windows x64 | — | Not published yet | Native Windows client; first release pending verification. |
-| Android | — | Not published yet | Native Android client; first signed release pending verification. |
-| Web / Docker server | — | [Deployment instructions](#run) | Hosted by your own Services server; administrator account required. |
+| Windows x64 | — | Not yet published | Awaiting verified publication. |
+| Android | — | Not yet published | Awaiting verified publication. |
+| Web / server | Included in server | [GHCR container](https://github.com/everyonesoftware/services/pkgs/container/services) | Host your own Services server; the working web dashboard is included, not a separate download. |
+
+Native apps require your own Services server; no hosted service is provided.
 <!-- current-downloads:end -->
 
 ## Native clients
