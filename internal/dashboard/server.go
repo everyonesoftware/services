@@ -21,6 +21,7 @@ import (
 	"services/internal/icons"
 	"services/internal/monitor"
 	"services/internal/operations"
+	"services/internal/updates"
 )
 
 type ContainerSource interface {
@@ -69,6 +70,8 @@ type Server struct {
 	actionSource                    ContainerSource
 	logSource                       *logBackend
 	updates                         UpdateApplier
+	registryTagsLookup              func(context.Context, string, []string) ([]string, bool, error)
+	registryTagRequests             chan struct{}
 	updater                         ServiceUpdater
 	allowedHosts                    map[string]struct{}
 	publicOrigin                    *originAuthority
@@ -104,7 +107,7 @@ func NewWithActionsAndPublicOrigin(source ContainerSource, updates UpdateApplier
 	return newWithActionsAndOrigin(source, updates, updater, version, allowedHosts, configuredOrigin), nil
 }
 
-func newWithActionsAndOrigin(source ContainerSource, updates UpdateApplier, updater ServiceUpdater, version int, allowedHosts []string, publicOrigin *originAuthority) *Server {
+func newWithActionsAndOrigin(source ContainerSource, updateApplier UpdateApplier, updater ServiceUpdater, version int, allowedHosts []string, publicOrigin *originAuthority) *Server {
 	allowed := make(map[string]struct{}, len(allowedHosts))
 	for _, host := range allowedHosts {
 		if normalized := normalizeAllowedHost(host); normalized != "" {
@@ -114,7 +117,9 @@ func newWithActionsAndOrigin(source ContainerSource, updates UpdateApplier, upda
 	if publicOrigin != nil {
 		allowed[publicOrigin.host] = struct{}{}
 	}
-	s := &Server{source: source, updates: updates, updater: updater, allowedHosts: allowed, publicOrigin: publicOrigin, version: version, mux: http.NewServeMux()}
+	s := &Server{source: source, updates: updateApplier, updater: updater, allowedHosts: allowed, publicOrigin: publicOrigin, version: version, mux: http.NewServeMux()}
+	s.registryTagsLookup = updates.NewRegistryClient(nil).MatchingGHCRTags
+	s.registryTagRequests = make(chan struct{}, 2)
 	s.registerPublisherRoutes()
 	s.mux.HandleFunc("GET /api/icons", s.listIcons)
 	s.mux.HandleFunc("PUT /api/icons", s.putIcon)
@@ -137,6 +142,7 @@ func newWithActionsAndOrigin(source ContainerSource, updates UpdateApplier, upda
 	s.mux.HandleFunc("POST /api/containers/{id}/pull", s.pullContainer)
 	s.mux.HandleFunc("POST /api/containers/{id}/update", s.updateContainer)
 	s.mux.HandleFunc("POST /api/containers/{id}/image-change", s.changeImage)
+	s.mux.HandleFunc("POST /api/containers/{id}/registry-tags", s.refreshRegistryTags)
 	s.mux.Handle("GET /", http.FileServer(http.Dir("web/dist")))
 	return s
 }

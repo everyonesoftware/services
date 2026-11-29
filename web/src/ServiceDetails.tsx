@@ -1,4 +1,7 @@
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { refreshRegistryTags, RegistryTagsError } from './api.ts'
+import type { RegistryTagsResult } from './api.ts'
 import { Breadcrumb } from './Breadcrumb.tsx'
 import { ContainerArtwork, ProjectArtwork, ProjectUpdateButton, StatusBadge } from './ProjectGroup.tsx'
 import type { ProjectGroupProps } from './ProjectGroup.tsx'
@@ -16,6 +19,50 @@ type DetailProps = ProjectGroupProps & { events?: MonitorEvent[]; eventsLoading?
 const dateLabel = (value?: string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : 'Not reported'
 const currentContainer = (project: Project, container: Container): Container => project.updateState === 'refreshing' ? { ...container, updateAvailable: false, updatePublication: undefined, updateStatus: undefined, updateError: undefined, updateCheckedAt: undefined, proposedDigest: undefined } : container
 const observedStatus = (container: Container) => containerStatus(container) === 'missing' && isSnoozed(container.monitorSnoozedUntil) ? 'Missing · Snoozed' : containerStatus(container)
+
+function RegistryTags({ id, reference, runningImageId, onRefreshInventory }: { id: string; reference: string; runningImageId: string; onRefreshInventory: () => void }) {
+  const [result, setResult] = useState<RegistryTagsResult | null>(null)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+
+  async function refresh() {
+    if (request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    setPending(true)
+    setError('')
+    try {
+      const next = await refreshRegistryTags(id, reference, runningImageId, controller.signal)
+      if (!controller.signal.aborted) setResult(next)
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        const kind = cause instanceof RegistryTagsError ? cause.kind : undefined
+        if (kind !== 'transient') setResult(null)
+        setError(cause instanceof Error ? cause.message : 'Registry tags could not be refreshed.')
+        if (kind === 'stale') onRefreshInventory()
+      }
+    } finally {
+      request.current = null
+      if (!controller.signal.aborted) setPending(false)
+    }
+  }
+
+  return <div className="registry-tags">
+    <button type="button" className="button secondary" disabled={pending} onClick={() => void refresh()}>Refresh registry tags</button>
+    {error && <p className="notice danger" role="alert">{error}</p>}
+    <div role="status">
+      {pending && <p>Refreshing registry tags…</p>}
+      {result && <>
+        <p>{error || pending ? 'Showing results from the last successful check' : result.tags.length > 0 ? 'Matching registry tags · Checked' : 'Registry tags checked'} · <time dateTime={result.checkedAt}>{dateLabel(result.checkedAt)}</time></p>
+        {result.tags.length === 0 && <p>{result.complete ? 'No registry tags match the running image’s repository digest.' : 'No matching tags found so far.'}</p>}
+        {!result.complete && <p>The registry scan was incomplete. Some matching tags may not be shown.</p>}
+      </>}
+    </div>
+    {result && result.tags.length > 0 && <ul aria-label="Matching registry tags">{result.tags.map(tag => <li key={tag}><code>{tag}</code></li>)}</ul>}
+  </div>
+}
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
   return <div><dt>{label}</dt><dd>{children}</dd></div>
@@ -64,7 +111,7 @@ export function ServiceDetail(props: DetailProps) {
   </main>
 }
 
-export function ContainerDetail({ container: rawContainer, ...props }: DetailProps & { container: Container }) {
+export function ContainerDetail({ container: rawContainer, onRefreshInventory, ...props }: DetailProps & { container: Container; onRefreshInventory: () => void }) {
   const { project, feedback } = props
   const container = currentContainer(project, rawContainer)
   const siblings = project.containers.filter(sibling => sibling.name !== container.name)
@@ -93,6 +140,8 @@ export function ContainerDetail({ container: rawContainer, ...props }: DetailPro
           <PublicationDetails containers={[container]} />
           {container.updateError && <p className="notice danger">Image check: {container.updateError}</p>}
           {canChangeImage(project, container) && props.onChangeImage && <button className="button primary image-change-panel-action" type="button" disabled={!!project.updateState || props.actionsDisabled || props.imageChangeDisabled} onClick={event => props.onChangeImage?.(container, event.currentTarget)}>Change image…</button>}
+          {container.state === 'running' && container.monitorStatus !== 'missing' && container.id && container.image && /^ghcr\.io\/[^@]+$/i.test(container.image) && container.imageId && /^sha256:[a-f0-9]{64}$/.test(container.imageId) &&
+            <RegistryTags key={JSON.stringify([container.image, container.imageId])} id={container.id} reference={container.image} runningImageId={container.imageId} onRefreshInventory={onRefreshInventory} />}
         </div>
         {container.updateAvailable && !project.updateState && <div className="detail-update-callout"><strong>Review this update through the collected service</strong><p>Affected containers are recreated together through Docker Compose.</p><ProjectUpdateButton {...props} /></div>}
       </section>

@@ -51,6 +51,11 @@
 .container-page .health-output pre { max-height: 300px; padding: 16px; font-size: 12px; line-height: 1.8; background: #f0f3eb; border-color: #dce3d6; }
 .detail-image .publication-details { margin: 0 16px 16px; }
 .detail-image > .notice { margin: 12px 16px 16px; }
+.registry-tags { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px; padding: 0 16px 16px; }
+.registry-tags [role="status"] { color: var(--muted); font-size: 13px; }
+.registry-tags [role="status"]:empty { position: absolute; }
+.registry-tags ul { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.registry-tags li { min-width: 0; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; overflow-wrap: anywhere; }
 .detail-update-callout { padding: 14px 16px; margin-top: 14px; background: #f5f3e9; border: 1px solid #e2dcc6; border-radius: 6px; }
 .detail-update-callout strong { font-size: 12px; color: #756137; font-weight: 600; }
 .detail-update-callout p { font-size: 12px; color: #7f775f; margin: 4px 0 12px; }

@@ -45,7 +45,7 @@ func authRequest(s *Server, method, path string, body any, cookie *http.Cookie, 
 }
 func TestAuthenticationProtectsEveryAPIRouteBeforeSetup(t *testing.T) {
 	s, _ := securedServer(t)
-	for _, path := range []string{"/api/projects", "/api/monitor", "/api/operations", "/api/icons", "/api/version", "/api/containers/id/update", "/api/projects/site/update", "/api/updates/check", "/api/auth/users", "/api/auth/keys", "/api/unknown"} {
+	for _, path := range []string{"/api/projects", "/api/monitor", "/api/operations", "/api/icons", "/api/version", "/api/containers/id/update", "/api/containers/id/registry-tags", "/api/projects/site/update", "/api/updates/check", "/api/auth/users", "/api/auth/keys", "/api/unknown"} {
 		for _, method := range []string{"GET", "POST", "PUT", "DELETE"} {
 			w := authRequest(s, method, path, nil, nil, "")
 			if w.Code != 401 {
@@ -97,7 +97,7 @@ func TestReadKeyCannotMutateOrManageCredentials(t *testing.T) {
 			t.Errorf("key GET %s=%d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/api/updates/check", "/api/containers/id/update", "/api/images/published", "/api/auth/keys"} {
+	for _, path := range []string{"/api/updates/check", "/api/containers/id/update", "/api/containers/id/registry-tags", "/api/images/published", "/api/auth/keys"} {
 		if w := authRequest(s, "POST", path, nil, nil, token); w.Code != 403 {
 			t.Errorf("key POST %s=%d", path, w.Code)
 		}

@@ -223,7 +223,7 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
     if (route.container === undefined) return <ServiceDetail {...detailProps(project)} />
     const container = project.containers.find(item => item.name === route.container)
     if (!container) return projectsRequest.error ? detailFallback('Services couldn’t be loaded', projectsRequest.error, true) : detailFallback('Container not found', 'This container is not in this service’s current inventory. Return to the service to choose a container.')
-    return <ContainerDetail {...detailProps(project)} container={container} />
+    return <ContainerDetail {...detailProps(project)} container={container} onRefreshInventory={projectsRequest.refresh} />
   }
 
   return <AppShell publisherAttention={publisherAttention.length} active={activePage} user={user} onAccounts={onAccounts} onPublishers={onPublishers} connection={<span className={`connection ${connected ? 'good' : 'muted'}`}><i />{connection === 'connected' ? 'Engine connected' : connection === 'connecting' ? 'Connecting' : connection === 'stale' ? 'Data stale' : 'Engine disconnected'}</span>}>
