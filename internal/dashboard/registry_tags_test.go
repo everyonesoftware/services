@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,6 +26,16 @@ type registryTagsSource struct{ fakeSource }
 
 func (s registryTagsSource) Containers() ([]groups.Container, error) {
 	return slices.Clone(s.containers), nil
+}
+
+type countedRegistryTagsSource struct {
+	registryTagsSource
+	reads int
+}
+
+func (s *countedRegistryTagsSource) Containers() ([]groups.Container, error) {
+	s.reads++
+	return s.registryTagsSource.Containers()
 }
 
 func TestCheckUpdatesSavesMatchingRegistryTagsAcrossProjects(t *testing.T) {
@@ -46,12 +57,8 @@ func TestCheckUpdatesSavesMatchingRegistryTagsAcrossProjects(t *testing.T) {
 	}
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
-	var released atomic.Bool
-	t.Cleanup(func() {
-		if released.CompareAndSwap(false, true) {
-			close(release)
-		}
-	})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	s.registryTagsLookup = func(_ context.Context, ref string, digests []string) ([]string, bool, error) {
 		calls.Add(1)
 		switch ref {
@@ -93,8 +100,7 @@ func TestCheckUpdatesSavesMatchingRegistryTagsAcrossProjects(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("optional tag lookup blocked image check response")
 	}
-	released.Store(true)
-	close(release)
+	unblock()
 	deadline := time.Now().Add(time.Second)
 	for !strings.Contains(request(s, http.MethodGet, "/api/projects").Body.String(), "alpha-release") && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
@@ -124,7 +130,12 @@ func TestCheckUpdatesSavesMatchingRegistryTagsAcrossProjects(t *testing.T) {
 		}
 		return []string{"new-alpha-release"}, true, nil
 	}
-	reopened.PollRegistryTags(t.Context())
+	live := &countedRegistryTagsSource{registryTagsSource: source}
+	reopened.SetActionSource(live)
+	reopened.PollRegistryTags(t.Context(), source.containers)
+	if live.reads != 1 {
+		t.Fatalf("scheduled scan made %d extra inventory reads; want only the final live verification", live.reads)
+	}
 	if w := request(reopened, http.MethodGet, "/api/projects"); w.Code != 200 || strings.Count(w.Body.String(), "new-alpha-release") != 1 {
 		t.Fatalf("background poll did not save tags for a changed image: %d %s", w.Code, w.Body)
 	}
@@ -195,7 +206,7 @@ func TestRegistryTagsPollPrioritizesUnattemptedImages(t *testing.T) {
 			<-ctx.Done()
 			return nil, false, ctx.Err()
 		}
-		s.PollRegistryTags(ctx)
+		s.PollRegistryTags(ctx, containers)
 		cancel()
 		if scans.Load() != 2 {
 			t.Fatalf("scans = %d, want 2", scans.Load())

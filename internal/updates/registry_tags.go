@@ -100,21 +100,22 @@ func (c *RegistryClient) MatchingGHCRTags(ctx context.Context, image string, dig
 	return matches, complete && verified == len(tags), nil
 }
 
-// GHCRRepositoryDigests returns known manifest identities for the exact GHCR
-// repository of the configured tag, never a local image/config ID.
-func GHCRRepositoryDigests(image string, repoDigests []string) []string {
+// GHCRRepositoryDigests returns the configured tag's canonical GHCR repository
+// and its known manifest identities, never a local image/config ID.
+func GHCRRepositoryDigests(image string, repoDigests []string) (string, []string) {
 	ref, err := parseReference(image)
 	if err != nil || ref.apiHost != "ghcr.io" {
-		return nil
+		return "", nil
 	}
+	canonical := ref.canonicalRepository()
 	var result []string
 	for _, value := range repoDigests {
 		repository, digest, ok := splitRepoDigest(value)
-		if ok && repository == ref.canonicalRepository() && ghcrManifestDigest.MatchString(digest) && !slices.Contains(result, digest) {
+		if ok && repository == canonical && ghcrManifestDigest.MatchString(digest) && !slices.Contains(result, digest) {
 			result = append(result, digest)
 		}
 	}
-	return result
+	return canonical, result
 }
 
 func (c *RegistryClient) ghcrTags(ctx context.Context, ref imageReference, base, listURL string) ([]string, string, bool, error) {

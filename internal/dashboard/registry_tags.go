@@ -2,9 +2,7 @@ package dashboard
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -17,17 +15,24 @@ import (
 	"services/internal/updates"
 )
 
-func registryTagIdentity(c groups.Container) (string, []string) {
+const maxPendingPublicationRepositories = 512
+
+type runningRegistryImage struct {
+	key, repository string
+	digests         []string
+}
+
+func registryTagIdentity(c groups.Container) runningRegistryImage {
 	if c.ID == "" || !immutableImageID.MatchString(c.ImageID) || c.State != "running" || c.MonitorStatus == "missing" {
-		return "", nil
+		return runningRegistryImage{}
 	}
-	digests := updates.GHCRRepositoryDigests(c.Image, c.RepoDigests)
+	repository, digests := updates.GHCRRepositoryDigests(c.Image, c.RepoDigests)
 	if len(digests) == 0 {
-		return "", nil
+		return runningRegistryImage{}
 	}
 	slices.Sort(digests)
-	key := sha256.Sum256([]byte(c.Image + "\x00" + c.ImageID + "\x00" + strings.Join(digests, "\x00")))
-	return fmt.Sprintf("%x", key), digests
+	key := digestID(c.Image + "\x00" + c.ImageID + "\x00" + strings.Join(digests, "\x00"))
+	return runningRegistryImage{key: key, repository: repository, digests: digests}
 }
 
 func (s *Server) liveRegistryTagContainers(ctx context.Context) ([]groups.Container, error) {
@@ -43,7 +48,7 @@ func (s *Server) attachRegistryTags(containers []groups.Container) {
 	for i := range containers {
 		c := &containers[i]
 		c.RegistryTags = nil
-		if key, _ := registryTagIdentity(*c); key != "" {
+		if key := registryTagIdentity(*c).key; key != "" {
 			if result, ok := s.registryTagCache.get(key); ok {
 				c.RegistryTags = &result
 			}
@@ -51,9 +56,15 @@ func (s *Server) attachRegistryTags(containers []groups.Container) {
 	}
 }
 
-// PollRegistryTags checks expired observations on the normal update monitor's cadence.
-func (s *Server) PollRegistryTags(ctx context.Context) {
-	s.checkRegistryTags(ctx, false, nil)
+type registryTagSweepRequest struct {
+	scheduled    bool
+	observed     []groups.Container
+	repositories map[string]struct{} // nil means all projects
+}
+
+// PollRegistryTags starts from the update monitor's fresh Engine observation.
+func (s *Server) PollRegistryTags(ctx context.Context, observed []groups.Container) {
+	s.checkRegistryTags(ctx, registryTagSweepRequest{scheduled: true, observed: observed})
 }
 
 // Coalesce concurrent requests. Tag discovery is optional and may finish after
@@ -65,7 +76,7 @@ func (s *Server) queueRegistryTags(ctx context.Context) {
 			defer func() { <-s.registryTagQueue }()
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Minute)
 			defer cancel()
-			s.checkRegistryTags(ctx, true, nil)
+			s.checkRegistryTags(ctx, registryTagSweepRequest{})
 		}()
 	default:
 	}
@@ -83,7 +94,7 @@ func (s *Server) queuePublishedRegistryTags(repository string) {
 		s.publicationTagsPending = make(map[string]struct{})
 	}
 	// Bound pending work; the normal scheduled scan remains the fallback.
-	if len(s.publicationTagsPending) < maxCachedRegistryImages {
+	if len(s.publicationTagsPending) < maxPendingPublicationRepositories {
 		s.publicationTagsPending[repository] = struct{}{}
 	}
 	if !s.publicationTagsActive {
@@ -105,14 +116,14 @@ func (s *Server) refreshPublishedRegistryTags() {
 		s.publicationTagsMu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		s.checkRegistryTags(ctx, true, batch)
+		s.checkRegistryTags(ctx, registryTagSweepRequest{repositories: batch})
 		cancel()
 	}
 }
 
-func (s *Server) checkRegistryTags(ctx context.Context, force bool, repositories map[string]struct{}) {
+func (s *Server) checkRegistryTags(ctx context.Context, request registryTagSweepRequest) {
 	startedAt := time.Now()
-	if force {
+	if !request.scheduled {
 		select {
 		case s.registryTagSweep <- struct{}{}:
 		case <-ctx.Done():
@@ -128,9 +139,13 @@ func (s *Server) checkRegistryTags(ctx context.Context, force bool, repositories
 	defer func() { <-s.registryTagSweep }()
 	sweep, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	containers, err := s.liveRegistryTagContainers(sweep)
-	if err != nil {
-		return
+	containers := request.observed
+	if !request.scheduled {
+		var err error
+		containers, err = s.liveRegistryTagContainers(sweep)
+		if err != nil {
+			return
+		}
 	}
 	type scan struct {
 		key, reference string
@@ -143,23 +158,23 @@ func (s *Server) checkRegistryTags(ctx context.Context, force bool, repositories
 	attempts := make(map[string]time.Time)
 	var jobs []*scan
 	for _, c := range containers {
-		key, digests := registryTagIdentity(c)
+		image := registryTagIdentity(c)
+		key := image.key
 		if key == "" {
 			continue
 		}
 		attempts[key] = s.registryTagAttempts[key]
-		if repositories != nil {
-			repository, _, _ := strings.Cut(updates.PublicTagKey(c.Image), ":")
-			if _, requested := repositories[repository]; !requested {
+		if request.repositories != nil {
+			if _, requested := request.repositories[image.repository]; !requested {
 				continue
 			}
 		}
-		if saved, ok := s.registryTagCache.get(key); ok && (saved.CheckedAt.After(startedAt) || (!force && startedAt.Sub(saved.CheckedAt) < 6*time.Hour)) {
+		if saved, ok := s.registryTagCache.get(key); ok && (saved.CheckedAt.After(startedAt) || (request.scheduled && startedAt.Sub(saved.CheckedAt) < 6*time.Hour)) {
 			continue
 		}
 		job := byKey[key]
 		if job == nil {
-			job = &scan{key: key, reference: c.Image, digests: digests}
+			job = &scan{key: key, reference: c.Image, digests: image.digests}
 			byKey[key] = job
 			jobs = append(jobs, job)
 		}
@@ -210,9 +225,16 @@ func (s *Server) checkRegistryTags(ctx context.Context, force bool, repositories
 	if err != nil || verify.Err() != nil {
 		return
 	}
-	liveKeys := make(map[string]string, len(latest))
+	liveKeys := make(map[string]string)
+	for _, job := range jobs {
+		for _, id := range job.ids {
+			liveKeys[id] = ""
+		}
+	}
 	for _, c := range latest {
-		liveKeys[c.ID], _ = registryTagIdentity(c)
+		if _, requested := liveKeys[c.ID]; requested {
+			liveKeys[c.ID] = registryTagIdentity(c).key
+		}
 	}
 	results := make(map[string]groups.RegistryTags)
 	for _, job := range jobs {
@@ -282,8 +304,8 @@ func (s *Server) refreshRegistryTags(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, stale, http.StatusConflict)
 				return "", nil, false
 			}
-			key, digests := registryTagIdentity(c)
-			return key, digests, true
+			image := registryTagIdentity(c)
+			return image.key, image.digests, true
 		}
 		http.Error(w, "Container not found; refresh its details and try again", http.StatusNotFound)
 		return "", nil, false

@@ -114,11 +114,11 @@ func TestGHCRTagListContinuesFullPageWithoutLink(t *testing.T) {
 func TestGHCRRepositoryDigestsOnlyUsesExactRepository(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	other := "sha256:" + strings.Repeat("b", 64)
-	got := GHCRRepositoryDigests("ghcr.io/acme/games:latest", []string{
+	repository, got := GHCRRepositoryDigests("GHCR.IO/acme/games:latest", []string{
 		"ghcr.io/acme/other@" + other, "ghcr.io/acme/games@sha256:invalid",
 		"ghcr.io/acme/games@" + digest, "ghcr.io/acme/games@" + digest,
 	})
-	if !slices.Equal(got, []string{digest}) {
-		t.Fatalf("got %v; want the unique valid digest from the configured repository", got)
+	if repository != "ghcr.io/acme/games" || !slices.Equal(got, []string{digest}) {
+		t.Fatalf("got %q %v; want the canonical repository and its unique valid digest", repository, got)
 	}
 }

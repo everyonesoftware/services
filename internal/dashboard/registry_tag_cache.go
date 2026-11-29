@@ -45,16 +45,18 @@ func (c *registryTagCache) get(key string) (groups.RegistryTags, bool) {
 func (c *registryTagCache) save(results map[string]groups.RegistryTags) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entries := make(map[string]groups.RegistryTags, len(c.entries)+len(results))
-	maps.Copy(entries, c.entries)
-	changed := false
+	var entries map[string]groups.RegistryTags
 	for key, result := range results {
-		if result.CheckedAt.After(entries[key].CheckedAt) {
-			entries[key] = result
-			changed = true
+		if !result.CheckedAt.After(c.entries[key].CheckedAt) {
+			continue
 		}
+		if entries == nil {
+			entries = make(map[string]groups.RegistryTags, len(c.entries)+len(results))
+			maps.Copy(entries, c.entries)
+		}
+		entries[key] = result
 	}
-	if !changed {
+	if entries == nil {
 		return nil
 	}
 	if len(entries) > maxCachedRegistryImages {
