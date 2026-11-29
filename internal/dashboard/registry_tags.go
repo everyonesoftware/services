@@ -53,7 +53,7 @@ func (s *Server) attachRegistryTags(containers []groups.Container) {
 
 // PollRegistryTags checks expired observations on the normal update monitor's cadence.
 func (s *Server) PollRegistryTags(ctx context.Context) {
-	s.checkRegistryTags(ctx, false)
+	s.checkRegistryTags(ctx, false, nil)
 }
 
 // Coalesce concurrent requests. Tag discovery is optional and may finish after
@@ -65,13 +65,52 @@ func (s *Server) queueRegistryTags(ctx context.Context) {
 			defer func() { <-s.registryTagQueue }()
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Minute)
 			defer cancel()
-			s.checkRegistryTags(ctx, true)
+			s.checkRegistryTags(ctx, true, nil)
 		}()
 	default:
 	}
 }
 
-func (s *Server) checkRegistryTags(ctx context.Context, force bool) {
+// Keep repository notifications separate from the all-project queue. Notices
+// arriving during a sweep are coalesced into the next batch, not dropped.
+func (s *Server) queuePublishedRegistryTags(repository string) {
+	if s.source == nil && s.actionSource == nil {
+		return
+	}
+	s.publicationTagsMu.Lock()
+	defer s.publicationTagsMu.Unlock()
+	if s.publicationTagsPending == nil {
+		s.publicationTagsPending = make(map[string]struct{})
+	}
+	// Bound pending work; the normal scheduled scan remains the fallback.
+	if len(s.publicationTagsPending) < maxCachedRegistryImages {
+		s.publicationTagsPending[repository] = struct{}{}
+	}
+	if !s.publicationTagsActive {
+		s.publicationTagsActive = true
+		go s.refreshPublishedRegistryTags()
+	}
+}
+
+func (s *Server) refreshPublishedRegistryTags() {
+	for {
+		s.publicationTagsMu.Lock()
+		batch := s.publicationTagsPending
+		s.publicationTagsPending = nil
+		if len(batch) == 0 {
+			s.publicationTagsActive = false
+			s.publicationTagsMu.Unlock()
+			return
+		}
+		s.publicationTagsMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		s.checkRegistryTags(ctx, true, batch)
+		cancel()
+	}
+}
+
+func (s *Server) checkRegistryTags(ctx context.Context, force bool, repositories map[string]struct{}) {
 	startedAt := time.Now()
 	if force {
 		select {
@@ -109,6 +148,12 @@ func (s *Server) checkRegistryTags(ctx context.Context, force bool) {
 			continue
 		}
 		attempts[key] = s.registryTagAttempts[key]
+		if repositories != nil {
+			repository, _, _ := strings.Cut(updates.PublicTagKey(c.Image), ":")
+			if _, requested := repositories[repository]; !requested {
+				continue
+			}
+		}
 		if saved, ok := s.registryTagCache.get(key); ok && (saved.CheckedAt.After(startedAt) || (!force && startedAt.Sub(saved.CheckedAt) < 6*time.Hour)) {
 			continue
 		}

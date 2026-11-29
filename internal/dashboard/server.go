@@ -75,6 +75,9 @@ type Server struct {
 	registryTagSweep                chan struct{}
 	registryTagQueue                chan struct{}
 	registryTagAttempts             map[string]time.Time // Owned by the sweep gate.
+	publicationTagsMu               sync.Mutex
+	publicationTagsPending          map[string]struct{}
+	publicationTagsActive           bool
 	registryTagCache                registryTagCache
 	updater                         ServiceUpdater
 	allowedHosts                    map[string]struct{}

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,6 +75,86 @@ func TestPublicationEndpointRequiresScopedCredential(t *testing.T) {
 	response = publicationRequest(t, server, publicationBody(t), notificationToken)
 	if response.Code != 200 || receiver.calls != 1 || !strings.Contains(response.Body.String(), `"result":"accepted"`) {
 		t.Fatalf("authorized response=%d calls=%d body=%s", response.Code, receiver.calls, response.Body.String())
+	}
+}
+
+func TestAcceptedPublicationRefreshesOnlyMatchingRunningRepositoryTags(t *testing.T) {
+	const repository = "ghcr.io/acme/app"
+	other := "ghcr.io/acme/application"
+	imageID := "sha256:" + strings.Repeat("c", 64)
+	runningDigest := "sha256:" + strings.Repeat("d", 64)
+	containers := []groups.Container{
+		{ID: "app", Name: "app", Image: repository + ":stable", State: "running", ImageID: imageID, RepoDigests: []string{repository + "@" + runningDigest}},
+		{ID: "other", Name: "other", Image: other + ":latest", State: "running", ImageID: imageID, RepoDigests: []string{other + "@" + runningDigest}},
+	}
+	for _, result := range []string{"duplicate", "stale", "accepted"} {
+		t.Run(result, func(t *testing.T) {
+			server := New(registryTagsSource{fakeSource{containers}}, 1)
+			if err := server.ConfigurePublicationNotifications(notificationToken, []string{repository}, &publicationReceiver{result: result}); err != nil {
+				t.Fatal(err)
+			}
+			lookups := make(chan string, 4)
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			t.Cleanup(unblock)
+			server.registryTagsLookup = func(ctx context.Context, ref string, digests []string) ([]string, bool, error) {
+				if len(digests) != 1 || digests[0] != runningDigest {
+					t.Errorf("lookup used %v rather than the running image digest", digests)
+				}
+				lookups <- ref
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return nil, false, ctx.Err()
+				}
+				return []string{"old-version"}, true, nil
+			}
+			body := publicationBody(t)
+			reply := make(chan *httptest.ResponseRecorder, 1)
+			go func() { reply <- publicationRequest(t, server, body, notificationToken) }()
+			var w *httptest.ResponseRecorder
+			select {
+			case w = <-reply:
+			case <-time.After(time.Second):
+				t.Fatal("publication response waited for registry lookup")
+			}
+			if w.Code != 200 || !strings.Contains(w.Body.String(), `"result":"`+result+`"`) {
+				t.Fatalf("publication response: %d %s", w.Code, w.Body)
+			}
+			if result != "accepted" {
+				select {
+				case ref := <-lookups:
+					t.Fatalf("%s publication refreshed %s", result, ref)
+				case <-time.After(30 * time.Millisecond):
+				}
+				return
+			}
+			// Unblock registry I/O only after receiving the publisher response.
+			select {
+			case ref := <-lookups:
+				if ref != containers[0].Image {
+					t.Fatalf("lookup used unexpected reference %s", ref)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("publication did not start a registry lookup")
+			}
+			unblock()
+			deadline := time.Now().Add(time.Second)
+			for {
+				w := httptest.NewRecorder()
+				server.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://localhost/api/projects", nil))
+				if count := strings.Count(w.Body.String(), "old-version"); count > 0 {
+					if count != 1 || len(lookups) != 0 {
+						t.Fatalf("publication refreshed unexpected images: %s", w.Body)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("accepted publication did not refresh saved tags")
+				}
+				time.Sleep(time.Millisecond)
+			}
+		})
 	}
 }
 

@@ -153,6 +153,9 @@ func (s *Server) newPublicationHandler(token string, legacyAllowed map[string]st
 			http.Error(w, "Unexpected publication result", http.StatusInternalServerError)
 			return
 		}
+		if result == "accepted" {
+			s.queuePublishedRegistryTags(publication.Repository)
+		}
 		if managed {
 			if proof, ok := receiver.(interface {
 				PublicationEventReceivedAt(context.Context, groups.ImagePublication) (time.Time, error)
