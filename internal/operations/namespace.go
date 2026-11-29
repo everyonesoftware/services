@@ -15,6 +15,10 @@ var fullContainerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // dashboard. A running consumer can reach the target through a stopped donor.
 // Docker has no atomic inventory-and-recreate operation; this is a preflight.
 func (e *Engine) CheckNamespaceConsumers(ctx context.Context, target string) error {
+	return e.checkNamespaceScope(ctx, target, nil)
+}
+
+func (e *Engine) checkNamespaceScope(ctx context.Context, target string, allowedNetwork map[string]string) error {
 	var rows []struct{ ID, State string }
 	if err := e.request(ctx, http.MethodGet, "/containers/json?all=1", nil, &rows); err != nil {
 		return errors.New("read Docker namespace inventory failed")
@@ -74,12 +78,25 @@ func (e *Engine) CheckNamespaceConsumers(ctx context.Context, target string) err
 	} {
 		// Sharing chains are independent; a verified network path says nothing
 		// about the same container's PID or IPC path.
-		verified := make(map[string]bool, len(rows))
+		// A cached path can be safe on its own but still reach the target.
+		// An external consumer entering that path must authorize its own edge.
+		verified := make(map[string]bool, len(rows)) // ID -> reaches target
 		for _, consumer := range consumers {
-			visited := map[string]bool{consumer.ID: true}
-			for current := consumer; !verified[current.ID]; {
+			var path []struct{ consumer, donor string }
+			visited := make(map[string]bool)
+			reaches := false
+			for current := consumer; ; {
+				if prior, ok := verified[current.ID]; ok {
+					reaches = prior
+					break
+				}
+				if visited[current.ID] {
+					return errors.New("cycle in Docker namespace inventory; review again")
+				}
+				visited[current.ID] = true
 				ref, sharing := strings.CutPrefix(namespace.mode(current), "container:")
 				if !sharing {
+					verified[current.ID] = false
 					break
 				}
 				if ref == "" {
@@ -89,17 +106,16 @@ func (e *Engine) CheckNamespaceConsumers(ctx context.Context, target string) err
 				if err != nil {
 					return err
 				}
-				if donor.ID == target {
-					return fmt.Errorf("running Docker namespace consumer %.12s shares the target's %s namespace; review again", consumer.ID, namespace.name)
-				}
-				if visited[donor.ID] {
-					return errors.New("cycle in Docker namespace inventory; review again")
-				}
-				visited[donor.ID] = true
+				path = append(path, struct{ consumer, donor string }{current.ID, donor.ID})
 				current = donor
 			}
-			for id := range visited {
-				verified[id] = true
+			for i := len(path) - 1; i >= 0; i-- {
+				edge := path[i]
+				reaches = reaches || edge.donor == target
+				if reaches && (namespace.name != "network" || allowedNetwork[edge.consumer] != edge.donor) {
+					return fmt.Errorf("running Docker namespace consumer %.12s shares the target's %s namespace; review again", consumer.ID, namespace.name)
+				}
+				verified[edge.consumer] = reaches
 			}
 		}
 	}

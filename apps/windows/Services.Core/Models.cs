@@ -2,6 +2,7 @@ using System.Text.Json;
 namespace Services.Core;
 public sealed record AuthUser(string Id,string Username,string Role);
 public sealed record Container {
+ public bool OneShot {get;init;}
  public string Id {get;init;}=""; public string Name {get;init;}=""; public string? Project {get;init;} public string? Service {get;init;} public string? Image {get;init;} public string State {get;init;}=""; public string? Health {get;init;} public string? MonitorStatus {get;init;} public string? MonitorReason {get;init;} public int RestartCount {get;init;} public string? StartedAt {get;init;} public int ExitCode {get;init;} public bool OomKilled {get;init;} public string? HealthOutput {get;init;} public string? CurrentDigest {get;init;} public string? ProposedDigest {get;init;} public bool UpdateAvailable {get;init;} public string? UpdateStatus {get;init;} public string? UpdateError {get;init;} public string? UpdateCheckedAt {get;init;} public JsonElement? UpdatePublication {get;init;}
 }
 public sealed record Project {
@@ -9,7 +10,6 @@ public sealed record Project {
  public string[] PublisherAttention {get;init;}=[];
  public bool NeedsAttention=>PublisherAttention.Length>0||Status is not("healthy" or "running")||UpdateState is not null||Containers.Any(c=>c.MonitorStatus is "missing" or "unhealthy" or "stopped" or "restart-loop" or "oom-killed"||c.UpdateError is not null);
  public bool CanUpdate=>UpdateState is null&&Name!="Standalone"&&!string.IsNullOrWhiteSpace(Name)&&Containers.Any(c=>c.UpdateAvailable)&&Containers.Where(c=>c.UpdateAvailable).All(c=>!string.IsNullOrWhiteSpace(c.Service)&&c.Project==Name);
- public string ReviewIdentity=>string.Join("\n",Containers.Select(c=>$"{c.Id}|{c.Image}|{c.CurrentDigest}|{c.ProposedDigest}|{c.UpdateAvailable}"));
 }
 public sealed record MonitorSnapshot {
  public bool Connected {get;init;} [System.Text.Json.Serialization.JsonConverter(typeof(OptionalTimestampConverter))] public DateTimeOffset? LastChecked {get;init;} public string? Error {get;init;} public JsonElement[] Incidents {get;init;}=[]; public MonitorEvent[] Events {get;init;}=[];
@@ -18,6 +18,7 @@ public sealed record MonitorSnapshot {
 public sealed record MonitorEvent(string Id,string Project,string Name,string Kind,string Message,string Time);
 public sealed record Operation {
  public string Id {get;init;}=""; public string Project {get;init;}=""; public string Action {get;init;}=""; public string State {get;init;}=""; public string? Phase {get;init;} public bool NeedsAttention {get;init;} public string QueuedAt {get;init;}=""; public string[] Messages {get;init;}=[]; public string? Error {get;init;}
+ public ProjectUpdateTarget[] UpdateTargets {get;init;}=[];
 }
 public sealed record PublisherStatus { public bool Available {get;init;} public string? Reason {get;init;} public JsonElement Github {get;init;} public PublisherConnection[] Connections {get;init;}=[]; }
 public sealed record PublisherConnection {

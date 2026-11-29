@@ -18,15 +18,15 @@ type publicationBindingProvider interface {
 	ReconcilePublicationRepository(context.Context, updates.PublicationBinding, int64, int64, string) error
 }
 
-func reconcileAndReadPublicationBinding(ctx context.Context, provider publicationBindingProvider, expected updates.PublicationBinding, repo publishers.Repository) error {
+func reconcileAndReadPublicationBinding(ctx context.Context, provider publicationBindingProvider, expected updates.PublicationBinding, repo publishers.Repository) (updates.PublicationBinding, error) {
 	if err := provider.ReconcilePublicationRepository(ctx, expected, repo.ID, repo.InstallationID, repo.FullName); err != nil {
-		return err
+		return updates.PublicationBinding{}, err
 	}
 	actual, err := provider.PublicationRepositoryBinding(ctx, expected.ImageRepository)
 	if err != nil || actual.ImageRepository != expected.ImageRepository || actual.RepositoryID != repo.ID || actual.InstallationID != repo.InstallationID || actual.SourceRepository != repo.FullName || actual.Revision <= 0 {
-		return errPublisherUnavailable
+		return updates.PublicationBinding{}, errPublisherUnavailable
 	}
-	return nil
+	return actual, nil
 }
 
 type publisherRepositoryReview struct {

@@ -32,7 +32,7 @@ func TestWorkerUnchangedSelfImageDoesNotRequireProtocolLabels(t *testing.T) {
 	}))
 	defer docker.Close()
 	updater := &imageGateUpdater{}
-	executor := Executor{Store: s, Source: &fixtureSource{members: []groups.Container{{ID: "old", Name: "services", Project: "services", Service: "services", State: "running", Image: "services:latest"}}}, Checker: &fixtureChecker{}, Updater: updater, Engine: NewEngine(docker.URL, docker.Client()), Project: "services", Service: "services"}
+	executor := Executor{Store: s, Source: &fixtureSource{members: []groups.Container{{ID: "old", Name: "services", Project: "services", Service: "services", State: "running", Image: "services:latest"}}}, Checker: &fixtureChecker{}, Updater: updater, Engine: NewEngine(docker.URL, docker.Client()), Project: "services", Service: "services", allowUnreviewed: true}
 	executor.Execute(context.Background(), o.ID)
 	if !updater.validated {
 		t.Fatal("unchanged immutable Services image rejected for missing protocol labels")

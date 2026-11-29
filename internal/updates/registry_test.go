@@ -12,7 +12,7 @@ import (
 )
 
 func TestManifestDigestFollowsReadOnlyBearerChallenge(t *testing.T) {
-	const digest = "sha256:0123456789abcdef"
+	digest := "sha256:" + strings.Repeat("0123456789abcdef", 4)
 	var server *httptest.Server
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -53,5 +53,21 @@ func TestManifestDigestFollowsReadOnlyBearerChallenge(t *testing.T) {
 	}
 	if got != digest {
 		t.Fatalf("ManifestDigest() = %q, want %q", got, digest)
+	}
+}
+
+func TestMalformedRegistryDigestCannotBecomeAnOffer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Docker-Content-Digest", "sha256:short")
+	}))
+	defer server.Close()
+	checker := NewChecker(newRegistryClient(server.Client(), map[string]string{"ghcr.io": server.URL}), 0)
+	items := publicationContainers()
+	if err := checker.CheckNow(context.Background(), items); err == nil {
+		t.Fatal("malformed registry digest was accepted")
+	}
+	checker.Apply(items)
+	if got := items[0]; got.UpdateStatus != "error" || got.UpdateAvailable || got.ProposedDigest != "" {
+		t.Fatalf("malformed registry digest became an offer: %+v", got)
 	}
 }

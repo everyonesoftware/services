@@ -13,6 +13,7 @@ import (
 	"services/internal/composeupdate"
 	"services/internal/dashboard"
 	"services/internal/dockerapi"
+	"services/internal/groups"
 	"services/internal/operations"
 	"services/internal/updates"
 )
@@ -101,8 +102,30 @@ func runWorker(id, socket string) error {
 		return fmt.Errorf("operation is assigned to a different worker")
 	}
 	source := dockerapi.NewUnixSocketClient(socket)
-	checker := updates.NewChecker(updates.NewRegistryClient(nil), 0)
+	checker, closeChecker := workerRegistryChecker(o, "/data")
+	defer closeChecker()
 	updater := composeupdate.New(os.Getenv("SERVICES_COMPOSE_HOST_ROOT"), os.Getenv("SERVICES_COMPOSE_MOUNT_ROOT"), socket)
 	executor := operations.Executor{Store: store, Source: source, Checker: checker, Updater: updater, Engine: engine, Storage: storage, Project: envDefault("SERVICES_PROJECT_NAME", "services"), Service: envDefault("SERVICES_SERVICE_NAME", "services")}
 	return executor.Execute(ctx, id)
+}
+
+type unavailableWorkerRegistry struct{ err error }
+
+func (c unavailableWorkerRegistry) CheckNow(context.Context, []groups.Container) error { return c.err }
+
+func workerRegistryChecker(op operations.Operation, dataDir string) (operations.Checker, func()) {
+	// Explicit image-source changes (including local choices) don't consult
+	// the publication database. Neither do legacy jobs that will be rejected.
+	if op.Action != "pull" && len(op.UpdateTargets) == 0 {
+		return nil, func() {}
+	}
+	publications, err := updates.OpenPublicationStore(filepath.Join(dataDir, "publications.db"))
+	if err != nil {
+		// Let Execute record a terminal preflight error under its durable claim.
+		// Exiting before that would look like a potentially interrupted mutation.
+		return unavailableWorkerRegistry{fmt.Errorf("open worker registry and publication state: %w", err)}, func() {}
+	}
+	checker := updates.NewChecker(updates.NewRegistryClient(nil), 0)
+	checker.SetPublicationStore(publications)
+	return checker, func() { _ = publications.Close() }
 }

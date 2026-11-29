@@ -2,11 +2,13 @@ package updates
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
-	"services/internal/groups"
 	"strings"
 	"testing"
 	"time"
+
+	"services/internal/groups"
 )
 
 func publicationContainers() []groups.Container {
@@ -18,18 +20,22 @@ func TestCheckerPublicationPersistsHydratesAndCopies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry := &signalingRegistry{calls: make(chan string, 10)}
+	p := publicationFixture()
+	registry := &signalingRegistry{digest: p.Digest, calls: make(chan string, 10)}
 	c := NewChecker(registry, 0)
 	c.SetPublicationStore(s)
-	p := publicationFixture()
 	if got, err := c.AcceptPublication(context.Background(), p); err != nil || got != "accepted" {
 		t.Fatalf("accept=%s %v", got, err)
 	}
 	p.Tags[0] = "mutated"
 	items := publicationContainers()
+	if err := c.CheckNow(context.Background(), items); err != nil {
+		t.Fatal(err)
+	}
+	<-registry.calls
 	c.Apply(items)
-	if !items[0].UpdateAvailable || items[0].UpdatePublication == nil || items[0].ProposedDigest != p.Digest || items[0].UpdateCheckedAt != "" {
-		t.Fatalf("notification not applied: %+v", items[0])
+	if !items[0].UpdateAvailable || items[0].UpdatePublication == nil || items[0].ProposedDigest != p.Digest || items[0].UpdateCheckedAt == "" {
+		t.Fatalf("registry-confirmed publication not applied: %+v", items[0])
 	}
 	items[0].UpdatePublication.Tags[0] = "output-mutated"
 	items[0].UpdatePublication.Digest = "mutated"
@@ -54,15 +60,15 @@ func TestCheckerPublicationPersistsHydratesAndCopies(t *testing.T) {
 	}
 	select {
 	case image := <-registry.calls:
-		t.Fatalf("fresh publication caused registry call: %s", image)
+		t.Fatalf("fresh observation caused registry call: %s", image)
 	case <-time.After(20 * time.Millisecond):
 	}
 }
 func TestCheckerPublicationEligibilityAndTagMatching(t *testing.T) {
 	s := openPublicationTestStore(t)
-	c := NewChecker(nil, 0)
-	c.SetPublicationStore(s)
 	p := publicationFixture()
+	c := NewChecker(&fakeRegistry{digest: p.Digest}, 0)
+	c.SetPublicationStore(s)
 	if _, err := c.AcceptPublication(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
@@ -74,6 +80,12 @@ func TestCheckerPublicationEligibilityAndTagMatching(t *testing.T) {
 	items[4].Image = p.Repository + "@" + p.Digest
 	items[5].RepoDigests = nil
 	items[6].Project = ""
+	if err := c.CheckNow(context.Background(), []groups.Container{eligible}); err != nil {
+		t.Fatal(err)
+	}
+	// Retain the saved evidence but stop unrelated background work in this fixture.
+	c = NewChecker(nil, 0)
+	c.SetPublicationStore(s)
 	// Ensure stale caller-provided metadata is cleared on every path.
 	for i := range items {
 		v := p
@@ -117,9 +129,11 @@ func TestCheckerPublicationSharedStoreReadAndRegistryReconciliation(t *testing.T
 		t.Fatal(err)
 	}
 	items := publicationContainers()
-	reader.Apply(items)
-	if !items[0].UpdateAvailable || items[0].UpdatePublication == nil {
-		t.Fatal("shared store notification invisible")
+	peer := NewChecker(nil, 0)
+	peer.SetPublicationStore(b)
+	peer.Apply(items)
+	if items[0].UpdateAvailable || items[0].UpdatePublication != nil || items[0].UpdateStatus != "checking" {
+		t.Fatalf("shared receipt treated as actionable: %+v", items[0])
 	}
 	if err := reader.CheckNow(context.Background(), items); err != nil {
 		t.Fatal(err)
@@ -139,7 +153,6 @@ func TestCheckerPublicationSharedStoreReadAndRegistryReconciliation(t *testing.T
 	if _, err := producer.AcceptPublication(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
-	reader.Apply(items)
 	registry.digest = p.Digest
 	if err := reader.CheckNow(context.Background(), items); err != nil {
 		t.Fatal(err)
@@ -187,12 +200,14 @@ func TestCheckerInFlightRegistryCannotOverwritePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	close(registry.release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	if err := <-done; !errors.Is(err, errCheckSuperseded) {
+		t.Fatalf("superseded check must fail closed, got %v", err)
 	}
-	c.Apply(items)
-	if items[0].ProposedDigest != p.Digest || items[0].UpdatePublication == nil {
-		t.Fatalf("old in-flight result overwrote notification: %+v", items[0])
+	observer := NewChecker(nil, 0)
+	observer.SetPublicationStore(a)
+	observer.Apply(items)
+	if items[0].UpdateAvailable || items[0].ProposedDigest != "" || items[0].UpdatePublication != nil || items[0].UpdateStatus != "checking" {
+		t.Fatalf("old in-flight observation bypassed needed refresh: %+v", items[0])
 	}
 }
 func TestCheckerAcceptRequiresDurableStore(t *testing.T) {

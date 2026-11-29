@@ -24,10 +24,11 @@ public sealed class ServicesClient:IDisposable
   if(session is not null){if(session.Length>512||session.Any(c=>!char.IsAsciiLetterOrDigit(c)&&c!='-'&&c!='_'))throw new ArgumentException("Invalid saved session.");cookies.Add(Origin,new Cookie("services_session",session,"/"));}
  }
  public string? ExportSession()=>expired?null:cookies.GetCookies(Origin)["services_session"]?.Value;
- async Task<T> Request<T>(string path,HttpMethod method,object? body,CancellationToken token,TimeSpan? timeout=null) {
+ async Task<T> Request<T>(string path,HttpMethod method,object? body,CancellationToken token,TimeSpan? timeout=null,bool readOnly=false,string? idempotencyKey=null) {
   if(expired)throw new SessionExpiredException();
   using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);deadline.CancelAfter(timeout??TimeSpan.FromSeconds(20));
   using var request=new HttpRequestMessage(method,path);request.Headers.TryAddWithoutValidation("Origin",Origin.GetLeftPart(UriPartial.Authority));request.Headers.CacheControl=new(){NoCache=true,NoStore=true};
+  if(idempotencyKey is not null)request.Headers.Add("Idempotency-Key",idempotencyKey);
   if(body is not null)request.Content=JsonContent.Create(body,options:Json);
   try {
    using var response=await http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,deadline.Token);
@@ -38,11 +39,12 @@ public sealed class ServicesClient:IDisposable
    await using var stream=await response.Content.ReadAsStreamAsync(deadline.Token);using var buffer=new MemoryStream();byte[] chunk=new byte[16384];int n;
    while((n=await stream.ReadAsync(chunk,deadline.Token))!=0){if(buffer.Length+n>24*1024*1024)throw new InvalidDataException("Server response exceeded safety limit.");buffer.Write(chunk,0,n);}
    return JsonSerializer.Deserialize<T>(buffer.ToArray(),Json)??throw new InvalidDataException("Server response was empty.");
-  }catch(OperationCanceledException)when(method!=HttpMethod.Get){throw new MutationUncertainException();}
-  catch(HttpRequestException)when(method!=HttpMethod.Get){throw new MutationUncertainException();}
+  }catch(OperationCanceledException)when(method!=HttpMethod.Get&&!readOnly){throw new MutationUncertainException();}
+  catch(HttpRequestException)when(method!=HttpMethod.Get&&!readOnly){throw new MutationUncertainException();}
  }
  sealed record UserEnvelope(AuthUser User);
  sealed record ProjectsEnvelope(Project[]? Projects);
+ sealed record ReviewEnvelope(Project? Project);
  sealed record OperationsEnvelope(Operation[]? Operations);
  public async Task<AuthUser> LoginAsync(string username,string password,CancellationToken token)=>(await Request<UserEnvelope>("/api/auth/login",HttpMethod.Post,new{username,password},token)).User;
  public async Task<AuthUser> MeAsync(CancellationToken token)=>(await Request<UserEnvelope>("/api/auth/me",HttpMethod.Get,null,token)).User;
@@ -52,7 +54,31 @@ public sealed class ServicesClient:IDisposable
  public async Task<Operation[]> OperationsAsync(CancellationToken token)=>(await Request<OperationsEnvelope>("/api/operations",HttpMethod.Get,null,token)).Operations??[];
  public Task<PublisherStatus> PublishersAsync(CancellationToken token)=>Request<PublisherStatus>("/api/publishers",HttpMethod.Get,null,token);
  public Task CheckImagesAsync(CancellationToken token)=>Request<JsonElement>("/api/updates/check",HttpMethod.Post,null,token,TimeSpan.FromSeconds(123));
- public async Task<Operation> UpdateProjectAsync(string project,CancellationToken token){var op=await Request<Operation>($"/api/projects/{Uri.EscapeDataString(project)}/update",HttpMethod.Post,null,token);if(string.IsNullOrEmpty(op.Id)||op.Project!=project||op.State is not("queued"or"running"or"complete"or"error"))throw new MutationUncertainException();return op;}
+ public async Task<ProjectUpdateReview> ReviewProjectUpdateAsync(Project observed,CancellationToken token)
+ {
+  string project=observed.Name;
+  var review=await Request<ReviewEnvelope>($"/api/projects/{Uri.EscapeDataString(project)}/update-review",HttpMethod.Post,null,token,TimeSpan.FromSeconds(123),readOnly:true);
+  return new(this,observed,review?.Project);
+ }
+ public async Task<Operation> UpdateProjectAsync(ProjectUpdateReview review,CancellationToken token)
+ {
+  if(expired)throw new SessionExpiredException();
+  token.ThrowIfCancellationRequested();
+  if(!review.TrySubmit(this))throw new InvalidOperationException("A fresh verified project review is required.");
+  try
+  {
+   var op=await Request<Operation>($"/api/projects/{Uri.EscapeDataString(review.Project)}/update",HttpMethod.Post,
+    new{targets=review.Targets},token,idempotencyKey:Guid.NewGuid().ToString("N"));
+   if(op is null||string.IsNullOrWhiteSpace(op.Id)||op.Project!=review.Project||op.Action!="update project"||
+      op.State is not("queued"or"running"or"complete"or"error")||
+      // The approved tuples are unique. Equal length plus set equality rejects duplicates without requiring the same order.
+      op.UpdateTargets is not { } targets||targets.Length!=review.Targets.Count||!review.Targets.ToHashSet().SetEquals(targets))
+    throw new MutationUncertainException();
+   return op;
+  }
+  catch(Exception e)when(e is JsonException or IOException || e is ApiException{Status:500 or 502 or 503 or 504})
+  {throw new MutationUncertainException();}
+ }
  public async Task<LogPage> LogsAsync(LogScope scope,CancellationToken token) {
   if(scope.Cursor is not null&&scope.After is not null)throw new ArgumentException("cursor and after are mutually exclusive");
   var query=new List<string>{$"project={Uri.EscapeDataString(scope.Project)}","limit=200"};

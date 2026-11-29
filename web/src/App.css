@@ -142,6 +142,9 @@ h1 { font-size: 24px; line-height: 1.25; font-weight: 600; letter-spacing: -1.2p
 .update-warning { padding: 13px 15px; border: 1px solid #dfcca8; border-radius: 6px; background: #f9f3e6; color: #826b37; margin-bottom: 18px; }
 .update-warning strong { font-size: 12px; font-weight: 600; }
 .update-warning p { font-size: 11px; margin-top: 5px; line-height: 1.65; }
+.project-update-dialog .review-feedback { margin-block: 0 12px; color: #46704d; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.project-update-dialog .review-feedback.danger { color: #97523d; }
+.project-update-dialog .review-feedback a { color: var(--teal); }
 .review-services { display: grid; gap: 12px; }
 .review-service { border: 1px solid #dfe4d5; border-radius: 7px; padding: 15px; background: #fbfcf6; }
 .review-service-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

@@ -5,15 +5,16 @@ import { createServer } from 'vite'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), server: { host: '127.0.0.1', port: 0, hmr: false } })
 await server.listen()
-const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true })
+const browser = await chromium.launch({ ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: process.env.BROWSER_CHANNEL || 'msedge' }), headless: true })
 const page = await browser.newPage({ viewport: { width: 1200, height: 900 } })
 const errors = []
 page.on('pageerror', error => errors.push(error.message))
 let operations = []
 let hold = false
 let submissions = 0
+let reviewVersion
 const pending = []
-const project = version => ({ name: 'site', status: 'healthy', containers: [{ id: 'web', name: 'site-web-1', project: 'site', service: 'web', image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable: !!version, updateStatus: version ? `Available ${version}` : 'Current', updatePublication: version ? { schemaVersion: 1, version, publishedAt: '2026-11-09T12:34:56Z' } : undefined }] })
+const project = version => ({ name: 'site', status: 'healthy', containers: [{ id: 'web', name: 'site-web-1', project: 'site', service: 'web', image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable: !!version, proposedDigest: `sha256:${'b'.repeat(64)}`, currentDigest: `sha256:${'a'.repeat(64)}`, updateStatus: version ? 'available' : 'current', updatePublication: version ? { schemaVersion: 1, version, publishedAt: '2026-11-09T12:34:56Z' } : undefined }] })
 const fulfill = (route, version) => route.fulfill({ json: { projects: [project(version)] } }).catch(() => {})
 const wait = async predicate => { for (let i = 0; i < 200; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)) } throw new Error('Timed out waiting for assertion') }
 const refresh = () => page.getByRole('button', { name: 'Refresh', exact: true }).click()
@@ -27,6 +28,7 @@ await page.route('**/api/**', async route => {
   const path = new URL(route.request().url()).pathname
   if (path === '/api/auth/status') return route.fulfill({ json: { setupRequired: false } })
   if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: 'fixture-admin', username: 'Inventory fixture', role: 'admin' } } })
+  if (path === '/api/projects/site/update-review') return route.fulfill({ json: { project: project(reviewVersion) } })
   if (path === '/api/projects/site/update') { submissions++; return route.fulfill({ status: 409, body: 'Unexpected update submission' }) }
   if (path === '/api/projects') { if (hold) { pending.push(route); return } return fulfill(route, 'v2-stale') }
   if (path === '/api/operations') return route.fulfill({ json: { operations } })
@@ -37,14 +39,14 @@ await page.route('**/api/**', async route => {
 try {
   for (const observedState of ['complete', 'error', 'queued', 'running']) {
     const state = observedState === 'error' ? 'error' : 'complete'
-    hold = false; pending.length = 0
+    hold = false; pending.length = 0; reviewVersion = 'v2-stale'
     operations = []
     await page.goto(server.resolvedUrls.local[0])
     await page.locator('article.project-group > div.group-summary.project-summary').waitFor()
     const monitorURL = page.url()
     assert.equal(await page.locator('.project-group .container-row, .project-group details').count(), 0)
     await page.getByRole('button', { name: /Review 1 update/ }).click()
-    assert.match(await page.locator('.update-dialog').textContent(), /v2-stale/)
+    await page.locator('.update-dialog').getByText('v2-stale', { exact: true }).waitFor()
     assert.equal(page.url(), monitorURL, 'Review does not navigate')
     assert.equal(await page.getByRole('button', { name: 'Confirm & update', exact: true }).isEnabled(), true)
     hold = true
@@ -78,14 +80,15 @@ try {
     assert.equal(await page.getByRole('button', { name: /^Confirm &/ }).count(), 0)
     await refresh()
     await wait(() => pending.length >= 1)
-    await fulfill(pending.shift(), 'v3-genuinely-newer')
+    reviewVersion = 'v3-genuinely-newer'
+    await fulfill(pending.shift(), reviewVersion)
     await wait(() => updates().then(text => text === 'Updates1'))
     assert.equal(page.url(), monitorURL, 'Inventory reconciliation does not navigate')
     await page.getByRole('button', { name: /Review 1 update/ }).waitFor()
     assert.equal(await page.getByRole('button', { name: /Review 1 update/ }).isEnabled(), true)
     assert.equal(await page.locator('.update-dialog').count(), 0, 'fresh inventory must not silently reopen or replace the approved target')
     await page.getByRole('button', { name: /Review 1 update/ }).click()
-    assert.match(await page.locator('.update-dialog').textContent(), /v3-genuinely-newer/)
+    await page.locator('.update-dialog').getByText('v3-genuinely-newer', { exact: true }).waitFor()
     assert.doesNotMatch(await page.locator('.update-dialog').textContent(), /v2-stale/)
     assert.equal(await page.getByRole('button', { name: 'Confirm & update', exact: true }).isEnabled(), true)
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()

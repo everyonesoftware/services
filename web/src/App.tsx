@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { checkForUpdates, undoResolution } from './api.ts'
-import { availableServices, canUpdateProject, connectionState, isSnoozed, needsAttention, projectsWithOperations, selectProjects } from './monitor.ts'
+import { availableServices, connectionState, isSnoozed, needsAttention, projectsWithOperations, selectProjects } from './monitor.ts'
 import type { Container, Filter, IconList, Incident, Monitor, Operation, Project } from './types.ts'
 import { resolutionEntries } from './resolution.ts'
 import { ResolutionDialog } from './ResolutionDialog.tsx'
@@ -135,9 +135,9 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
   }, [hash, activePage])
   const projects = projectsWithOperations(projectsRequest.data?.projects ?? [], operations, projectsRequest.refreshing)
   const currentUpdateProject = updateTarget && projects.find(project => project.name === updateTarget.project.name)
-  // Invalidate before committing stale review content, not in a later effect.
-  // Never replace the reviewed snapshot: a newer image requires a new review.
-  if (updateTarget && (!currentUpdateProject || !canUpdateProject(currentUpdateProject))) setUpdateTarget(null)
+  // The dialog owns the fresh review and can explain missing/current results
+  // even after inventory refreshes. Operation activity still invalidates it.
+  if (updateTarget && (activePage !== 'monitor' || (currentUpdateProject && currentUpdateProject.updateState))) setUpdateTarget(null)
   const monitor = monitorRequest.data
   const eventConnection = connectionState(monitor, monitorRequest.error, now)
   const eventsError = monitorRequest.error || monitor?.error || (monitor?.connected === false ? 'Engine disconnected' : eventConnection === 'stale' ? 'Monitoring data is stale' : '')
@@ -195,7 +195,7 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
 
   const feedback = <>
     {imageReceipt?.hash === hash && <div className="notice image-change-accepted"><span role="status">Image change accepted for {imageReceipt.project}.</span><a href="#activity">Open Docker activity</a></div>}
-    {notice && <div role={notice.error ? 'alert' : 'status'} className={`notice resolution-notice ${notice.error ? 'danger' : ''}`}><span>{notice.text}</span>{undoToken && <button type="button" className="button secondary" disabled={undoPending || resolutionPending || !connected} onClick={() => void undo()}>{undoPending ? 'Undoing…' : 'Undo'}</button>}</div>}
+    {notice && <div role={notice.error ? 'alert' : 'status'} className={`notice resolution-notice ${notice.error ? 'danger' : ''}`}><span>{notice.text}</span>{undoToken && <button type="button" className="button secondary" disabled={undoPending || resolutionPending || !connected} onClick={() => void undo()}>{undoPending ? 'Undoing…' : 'Undo'}</button>}<button type="button" className="button secondary notice-dismiss" aria-label="Dismiss" onClick={() => { setNotice(null); setUndoToken('') }}><span aria-hidden="true">×</span></button></div>}
     {!connected && <p className={`notice ${connection === 'connecting' ? '' : 'danger'}`} role={connection === 'connecting' ? 'status' : 'alert'}>{connection === 'connecting' ? 'Connecting…' : `Monitoring interrupted: ${error || monitor?.error || (connection === 'stale' ? 'Monitoring data is stale.' : 'Engine disconnected.')}. Last observed data is shown; current state cannot be confirmed.`}</p>}
   </>
   const detailProps = (project: Project) => ({
@@ -251,7 +251,7 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
     </main>}
     {resolutionTarget && <ResolutionDialog target={resolutionTarget} connected={connected} onClose={() => setResolutionTarget(null)} onPending={resolutionBusy} onResolved={token => { setUndoToken(token); setNotice({ text: 'Resolution applied. Docker resources unchanged.', error: false }); projectsRequest.refresh(); monitorRequest.refresh() }} />}
     {iconTarget && <IconDialog target={iconTarget} available={iconsAvailable} onClose={() => setIconTarget(null)} onSaved={(next, reset) => { iconsRequest.replace(next); setNotice({ text: reset ? 'Default icon restored.' : 'Icon saved locally.', error: false }) }} />}
-    {updateTarget && <UpdateDialog key={updateTarget.project.name} project={updateTarget.project} onClose={() => setUpdateTarget(current => current === updateTarget ? null : current)} onUpdated={operationAccepted} engineBusy={engineBusy} />}
+    {updateTarget && <UpdateDialog key={updateTarget.project.name} project={updateTarget.project} onClose={() => setUpdateTarget(current => current === updateTarget ? null : current)} onUpdated={operationAccepted} onChecked={projectsRequest.refresh} engineBusy={engineBusy} connected={connected} />}
     {imageTarget && <ImageChangeDialog target={imageTarget} current={currentImageContainer} connected={connected && !projectsRequest.refreshing && activePage === 'monitor'} onClose={() => setImageTarget(current => current === imageTarget ? null : current)} onPending={setImagePending} onAccepted={operation => {
       setImageReceipt({ hash, project: operation.project })
       operationAccepted(operation)

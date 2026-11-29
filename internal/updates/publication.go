@@ -10,7 +10,6 @@ import (
 	"unicode"
 )
 
-var publicationDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 var publicationCommit = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 var publicationSource = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9_.-]{1,100}$`)
 var publicationTime = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,15})?Z$`)
@@ -40,7 +39,7 @@ func ValidatePublication(p groups.ImagePublication) error {
 		}
 		seen[tag] = true
 	}
-	if !publicationDigest.MatchString(p.Digest) {
+	if !manifestSHA256.MatchString(p.Digest) {
 		return invalid("digest")
 	}
 	if !publicationCommit.MatchString(p.Commit) {

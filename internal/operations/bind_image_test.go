@@ -40,7 +40,7 @@ func TestBindSelfUpdateRequiresTargetStorageCapability(t *testing.T) {
 			defer server.Close()
 			source := &fixtureSource{members: []groups.Container{{ID: "old", Name: "services", Project: "services", Service: "services", State: "running", Image: "fixture/services:latest"}}}
 			updater := &imageGateUpdater{}
-			executor := Executor{Store: store, Source: source, Checker: &fixtureChecker{}, Updater: updater, Engine: NewEngine(server.URL, server.Client()), Project: "services", Service: "services", Storage: StorageMount{Type: tc.storage}}
+			executor := Executor{Store: store, Source: source, Checker: &fixtureChecker{}, Updater: updater, Engine: NewEngine(server.URL, server.Client()), Project: "services", Service: "services", Storage: StorageMount{Type: tc.storage}, allowUnreviewed: true}
 			err = executor.Execute(context.Background(), operation.ID)
 			if updater.validated != tc.allowed {
 				t.Fatalf("target image gate=%v want %v; error=%v", updater.validated, tc.allowed, err)

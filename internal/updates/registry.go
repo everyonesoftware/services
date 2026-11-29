@@ -7,12 +7,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
 
 const manifestAccept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.v1+json"
+
+var manifestSHA256 = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 type RegistryClient struct {
 	httpClient *http.Client
@@ -68,8 +71,8 @@ func (c *RegistryClient) ManifestDigest(ctx context.Context, image string) (stri
 		return "", fmt.Errorf("registry returned %s for %s", response.Status, ref.key())
 	}
 	digest := strings.TrimSpace(response.Header.Get("Docker-Content-Digest"))
-	if digest == "" {
-		return "", fmt.Errorf("registry did not return Docker-Content-Digest for %s", ref.key())
+	if !manifestSHA256.MatchString(digest) {
+		return "", fmt.Errorf("registry did not return a valid SHA-256 Docker-Content-Digest for %s", ref.key())
 	}
 	return digest, nil
 }

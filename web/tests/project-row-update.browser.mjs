@@ -5,7 +5,7 @@ import { createServer } from '../node_modules/vite/dist/node/index.js'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), server: { host: '127.0.0.1', port: 0, hmr: false } })
 await server.listen()
-const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true })
+const browser = await chromium.launch({ ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: process.env.BROWSER_CHANNEL || 'msedge' }), headless: true })
 const page = await browser.newPage({ viewport: { width: 1200, height: 900 } })
 let submissions = 0
 let reject = true
@@ -17,18 +17,21 @@ let releaseProjects
 let projectGate = Promise.resolve()
 const errors = []
 page.on('pageerror', error => errors.push(error.message))
+const oldDigest = `sha256:${'a'.repeat(64)}`, offeredDigest = `sha256:${'b'.repeat(64)}`
+const project = () => ({ name: 'media', status: 'healthy', containers: [{ id: 'media-web-1', name: 'media-web-1', service, project: 'media', image: 'nginx:stable', state: 'running', health, updateAvailable: true, updateStatus: 'available', currentDigest: oldDigest, proposedDigest: offeredDigest }] })
 await page.route('**/api/**', async route => {
   const path = new URL(route.request().url()).pathname
   if (path === '/api/auth/status') return route.fulfill({ json: { setupRequired: false } })
   if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: 'fixture', username: 'Fixture', role: 'admin' } } })
+  if (path === '/api/projects/media/update-review') return route.fulfill({ json: { project: project() } })
   if (path === '/api/projects/media/update') {
     submissions++
     await new Promise(resolve => setTimeout(resolve, 200))
-    return reject ? route.fulfill({ status: 409, body: 'Fixture rejection' }) : route.fulfill({ json: { id: 'fixture-operation', project: 'media', action: 'update', state: 'queued', messages: [] } })
+    return reject ? route.fulfill({ status: 409, body: 'Fixture rejection' }) : route.fulfill({ status: 202, json: { id: 'fixture-operation', project: 'media', action: 'update project', state: 'queued', messages: [], updateTargets: route.request().postDataJSON().targets } })
   }
   if (path === '/api/projects') {
     await projectGate
-    return route.fulfill({ json: { projects: [{ name: 'media', status: 'healthy', containers: [{ id: 'media-web-1', name: 'media-web-1', service, project: 'media', image: 'nginx:stable', state: 'running', health, updateAvailable: true, currentDigest: 'sha256:old', proposedDigest: 'sha256:new' }] }] } })
+    return route.fulfill({ json: { projects: [project()] } })
   }
   if (path === '/api/monitor') return route.fulfill({ json: { connected, lastChecked: new Date().toISOString(), incidents: [], events: [] } })
   if (path === '/api/operations') return route.fulfill({ json: { operations } })
@@ -107,8 +110,8 @@ try {
     assert.equal(await page.locator('.update-warning p').evaluate(el => getComputedStyle(el).fontSize), '16px')
     assert.equal(await page.locator('.review-image').evaluate(el => getComputedStyle(el).fontSize), '14px')
     await page.locator('.update-dialog').getByText('Containers will be recreated. Expect downtime.', { exact: true }).waitFor()
-    await page.locator('.update-dialog').getByText('sha256:old', { exact: true }).waitFor()
-    await page.locator('.update-dialog').getByText('sha256:new', { exact: true }).waitFor()
+    await page.locator('.update-dialog').getByText(oldDigest, { exact: true }).waitFor()
+    await page.locator('.update-dialog').getByText(offeredDigest, { exact: true }).waitFor()
     if (width === 390 && process.env.PROJECT_UPDATE_SCREENSHOT) await page.screenshot({ path: process.env.PROJECT_UPDATE_SCREENSHOT.replace(/\.png$/, '-popup-top.png') })
     const footerBefore = await page.locator('.update-dialog .dialog-actions').boundingBox()
     await page.locator('.update-dialog .dialog-scroll').evaluate(el => { el.scrollTop = el.scrollHeight })
@@ -129,14 +132,15 @@ try {
   console.log('PASS: 390px/320px typography, editable project icons, real health metadata, technical scope, fixed visible footer and no horizontal overflow.')
   await count.click()
   await page.getByRole('button', { name: 'Confirm & update', exact: true }).click()
-  await page.getByRole('alert').getByText('Fixture rejection', { exact: true }).waitFor()
-  const retry = page.getByRole('button', { name: 'Retry update', exact: true })
-  assert.equal(await retry.count(), 1, 'A rejected submission must allow an explicitly approved retry')
+  await page.getByRole('alert').getByText(/Fixture rejection/).waitFor()
+  assert.equal(await page.getByRole('button', { name: /Retry|Confirm/ }).count(), 0, 'A rejected write cannot be retried from stale confirmation')
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
   reject = false
-  await retry.evaluate(el => { el.click(); el.click() })
+  await count.click()
+  await page.getByRole('button', { name: 'Confirm & update', exact: true }).evaluate(el => { el.click(); el.click() })
   await page.locator('.update-dialog').waitFor({ state: 'detached' })
   assert.equal(submissions, 2, 'One rejection and exactly one accepted retry; no double submit')
-  console.log('PASS: failure remains visible, explicit retry, safety lock prevents double submission.')
+  console.log('PASS: failure remains visible, new review required, safety lock prevents double submission.')
   operations = [{ id: 'fixture-operation', project: 'media', action: 'update', state: 'running', messages: [] }]
   await page.reload()
   await page.locator('.project-health').getByText('Updating', { exact: true }).waitFor()

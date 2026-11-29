@@ -225,7 +225,7 @@ func (s *Server) revokePublisherKey(id string) error {
 // Managed publisher provenance is scoped by the saved key, not JSON identity.
 // Provider lookups and binding CAS run under the integration gate; the receiver
 // itself runs outside that gate so concurrent receipts and callbacks remain live.
-func (s *Server) publisherProvenance(ctx context.Context, key auth.APIKey, p groups.ImagePublication, epoch *string) error {
+func (s *Server) publisherProvenance(ctx context.Context, key auth.APIKey, p groups.ImagePublication, evidence *publisherReceiptEvidence) error {
 	if s.publishers == nil {
 		if s.publisherConfigurationAttempted {
 			return errPublisherUnavailable
@@ -289,7 +289,10 @@ func (s *Server) publisherProvenance(ctx context.Context, key auth.APIKey, p gro
 		// Payload equality is not provider authorization. Only after fresh
 		// immutable identity, installation and owner checks may it avoid a CAS.
 		if !different && !blocked && (!hasBinding || binding.SourceRepository != "") {
-			*epoch = c.PublicationEligibleAfter
+			evidence.Epoch = c.PublicationEligibleAfter
+			if hasBinding && binding.RepositoryID == repo.ID && binding.InstallationID == repo.InstallationID && binding.Revision > 0 {
+				evidence.Binding = binding
+			}
 			return nil
 		}
 		if !hasBinding {
@@ -306,7 +309,8 @@ func (s *Server) publisherProvenance(ctx context.Context, key auth.APIKey, p gro
 		if binding.SourceRepository != "" && repositoryOwner(binding.SourceRepository) != repositoryOwner(repo.FullName) {
 			return errPublisherIdentity
 		}
-		if err = reconcileAndReadPublicationBinding(lookup, bindingProvider, binding, storedRepository(repo)); err != nil {
+		verified, err := reconcileAndReadPublicationBinding(lookup, bindingProvider, binding, storedRepository(repo))
+		if err != nil {
 			return err
 		}
 		if different || blocked || (c.Reconciliation != nil && c.Reconciliation.State == "review_required") {
@@ -321,7 +325,8 @@ func (s *Server) publisherProvenance(ctx context.Context, key auth.APIKey, p gro
 		if err = m.store.Save(state); err != nil {
 			return errPublisherUnavailable
 		}
-		*epoch = c.PublicationEligibleAfter
+		evidence.Epoch = c.PublicationEligibleAfter
+		evidence.Binding = verified
 		return nil
 	}
 	return nil
@@ -330,6 +335,7 @@ func (s *Server) publisherProvenance(ctx context.Context, key auth.APIKey, p gro
 type publisherReceiptEvidence struct {
 	Epoch      string
 	ReceivedAt time.Time
+	Binding    updates.PublicationBinding
 }
 
 func (s *Server) recordPublisherReceipt(key auth.APIKey, p groups.ImagePublication, result string, evidence ...publisherReceiptEvidence) error {

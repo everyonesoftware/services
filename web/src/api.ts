@@ -1,4 +1,4 @@
-import type { Icon, IconList, IconTarget, ImageChangeRequest, Operation, RegistryTagsResult, ResolutionDecision, UpdateEvent } from './types.ts'
+import type { Icon, IconList, IconTarget, ImageChangeRequest, Operation, Project, ProjectUpdateTarget, RegistryTagsResult, ResolutionDecision, UpdateEvent } from './types.ts'
 
 async function resolutionRequest<T>(path: string, body: unknown, read: (response: Response) => Promise<T>, fetcher: typeof fetch, timeoutMs: number): Promise<T> {
   const controller = new AbortController()
@@ -106,7 +106,28 @@ export async function refreshRegistryTags(id: string, reference: string, running
   return result
 }
 
-export async function updateProject(name: string, fetcher: typeof fetch = fetch, timeoutMs = 12_000): Promise<Operation> {
+export async function reviewProjectUpdate(name: string, signal: AbortSignal): Promise<Project | null> {
+  const timeout = AbortSignal.timeout(125_000)
+  const response = await fetch(`/api/projects/${encodeURIComponent(name)}/update-review`, {
+    method: 'POST', cache: 'no-store', signal: AbortSignal.any([signal, timeout]),
+  }).catch(cause => { throw timeout.aborted ? new Error('The registry check timed out.') : cause })
+  if (response.status === 404) return null
+  if (!response.ok) throw new Error((await response.text()).trim() || `Registry check failed (${response.status}).`)
+  const { project } = await response.json() as { project?: Project }
+  if (project?.name !== name || !Array.isArray(project.containers)) throw new Error('Invalid project review response.')
+  return project
+}
+
+function matchesUpdateTargets(received: Operation['updateTargets'], approved: ProjectUpdateTarget[]): boolean {
+  if (!Array.isArray(received) || !approved.length || received.length !== approved.length) return false
+  const remaining = new Map(approved.map(target => [target.service, target]))
+  return remaining.size === approved.length && received.every(target => {
+    const expected = remaining.get(target?.service)
+    return !!expected && target.reference === expected.reference && target.digest === expected.digest && remaining.delete(target.service)
+  })
+}
+
+export async function updateProject(name: string, targets: ProjectUpdateTarget[], key: string, fetcher: typeof fetch = fetch, timeoutMs = 12_000): Promise<Operation> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<never>((_resolve, reject) => {
@@ -116,14 +137,20 @@ export async function updateProject(name: string, fetcher: typeof fetch = fetch,
     }, timeoutMs)
   })
   const operation = async () => {
-    const response = await fetcher(`/api/projects/${encodeURIComponent(name)}/update`, { method: 'POST', signal: controller.signal })
-    if (!response.ok) throw new Error((await response.text()).trim() || `Request failed (${response.status})`)
-    const result = await response.json() as Operation
-    if (!result || typeof result.id !== 'string' || typeof result.project !== 'string' || !['queued', 'running', 'complete', 'error'].includes(result.state) || !Array.isArray(result.messages)) throw new Error('Invalid operation received; check Docker activity before retrying.')
-    return result
+    const response = await fetcher(`/api/projects/${encodeURIComponent(name)}/update`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ targets }), signal: controller.signal,
+    })
+    if (response.status >= 400 && response.status < 500 && response.status !== 408) return { rejection: (await response.text()).trim() || `Update rejected (${response.status}).` } as const
+    const receipt = response.status === 202 ? await response.json() as Operation : null
+    if (!receipt?.id || typeof receipt.id !== 'string' || receipt.project !== name || receipt.action !== 'update project' || !['queued', 'running', 'complete', 'error'].includes(receipt.state) || !Array.isArray(receipt.messages) || !receipt.messages.every(message => typeof message === 'string') || !matchesUpdateTargets(receipt.updateTargets, targets)) throw new Error('Invalid operation received; acceptance is unconfirmed.')
+    return { receipt } as const
   }
-  try { return await Promise.race([operation(), timeout]) }
+  let result: Awaited<ReturnType<typeof operation>>
+  try { result = await Promise.race([operation(), timeout]) }
+  catch (cause) { throw new Error(`${cause instanceof Error && cause.message.includes('timed out') ? 'Submission timed out; acceptance is unconfirmed.' : 'Update acceptance is unconfirmed.'} Check Docker activity before trying again.`) }
   finally { clearTimeout(timer) }
+  if (result.rejection !== undefined) throw new Error(`${result.rejection} Open a new review before trying again.`)
+  return result.receipt
 }
 
 export async function changeContainerImage(id: string, project: string, body: ImageChangeRequest, key: string, fetcher: typeof fetch = fetch, timeoutMs = 12_000): Promise<Operation> {

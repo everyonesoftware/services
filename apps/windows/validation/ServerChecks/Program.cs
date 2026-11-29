@@ -11,7 +11,14 @@ var publishers=await client.PublishersAsync(default);Require(!publishers.Availab
 await client.CheckImagesAsync(default);
 projects=await client.ProjectsAsync(default);Require(projects[0].CanUpdate,"actual compose metadata update eligibility");
 var page=await client.LogsAsync(new("native-fixture"),default);Require(page.Entries.Any(e=>e.Message=="native boundary evidence"),"actual dashboard bounded logs");
-var operation=await client.UpdateProjectAsync("native-fixture",default);Require(!string.IsNullOrEmpty(operation.Id),"real accepted operation");
-for(int i=0;i<50;i++){var operations=await client.OperationsAsync(default);var op=operations.FirstOrDefault(o=>o.Id==operation.Id);if(op?.State=="complete")break;if(op?.State=="error")throw new Exception("fixture update failed");if(i==49)throw new Exception("operation did not finish");await Task.Delay(100);}
+var review=await client.ReviewProjectUpdateAsync(projects[0],default);
+var expected=new ProjectUpdateTarget("web","ghcr.io/example/site:latest","sha256:"+new string('a',64));
+Require(review.State==ProjectReviewState.Available&&review.Targets.SequenceEqual([expected]),"fresh registry comparison exposes only the changed service");
+Require((await client.OperationsAsync(default)).Length==0,"review did not queue a mutation");
+var operation=await client.UpdateProjectAsync(review,default);
+Require(!string.IsNullOrEmpty(operation.Id)&&operation.Action=="update project"&&operation.State=="queued","real durable queue acceptance");
+Require(operation.UpdateTargets.SequenceEqual([expected]),"Go acknowledgement contains the exact persisted approved target");
+var recorded=(await client.OperationsAsync(default)).Single();
+Require(recorded.Id==operation.Id&&recorded.UpdateTargets.SequenceEqual([expected]),"Activity readback contains the exact approved target only");
 await client.LogoutAsync(default);bool expired=false;restored.Expired+=()=>expired=true;try{await restored.MeAsync(default);throw new Exception("revoked session accepted");}catch(SessionExpiredException){}Require(expired,"401 session expiration");
 Console.WriteLine("PASS: real Go dashboard auth / cookie restore / projects / monitor / Activity / publisher availability / image check / reviewed-operation protocol / logs / logout revocation");

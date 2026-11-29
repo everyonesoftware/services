@@ -62,6 +62,12 @@ func TestComposeSnapshotRealParserAndCreateRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	digest := "sha256:" + strings.Repeat("c", 64)
+	ref := ReviewedDigestReference(original.Image, digest)
+	pull, err := reviewedPullSnapshot(model, map[string]string{"web": ref})
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Changes now cannot affect either the name or the environment used at create.
 	write(file, "services:\n  web:\n    container_name: wrong-web\n    image: example/web:current\n")
 	write(envFile, "VALUE=wrong\n")
@@ -75,6 +81,7 @@ func TestComposeSnapshotRealParserAndCreateRequest(t *testing.T) {
 	t.Cleanup(func() { listener.Close() })
 	old := strings.Repeat("a", 64)
 	var captured = make(chan bool, 1)
+	var pulled = make(chan bool, 1)
 	version := regexp.MustCompile(`^/v[0-9.]+`)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -88,10 +95,19 @@ func TestComposeSnapshotRealParserAndCreateRequest(t *testing.T) {
 			fmt.Fprint(w, `{"OSType":"linux","Architecture":"x86_64"}`)
 		case "/containers/json":
 			json.NewEncoder(w).Encode([]any{map[string]any{"Id": old, "Names": []string{"/reviewed-web"}, "State": "running", "Labels": map[string]string{"com.docker.compose.project": project, "com.docker.compose.service": "web", "com.docker.compose.container-number": "1", "com.docker.compose.oneoff": "False"}}})
-		case "/images/" + image + "/json":
+		case "/images/" + image + "/json", "/images/" + ref + "/json":
 			fmt.Fprintf(w, `{"Id":"sha256:%s"}`, image)
 		case "/images/example/web:current/json":
 			fmt.Fprintf(w, `{"Id":"sha256:%s"}`, old)
+		case "/images/create":
+			query := r.URL.Query()
+			// Engine's pull API carries a digest in the tag parameter, not
+			// in fromImage.
+			if r.Method != http.MethodPost || query.Get("fromImage") != "docker.io/example/web" || query.Get("tag") != digest {
+				t.Errorf("unexpected reviewed pull: %s %v", r.Method, query)
+			}
+			pulled <- true
+			fmt.Fprintln(w, `{"status":"Pulled synthetic manifest"}`)
 		case "/containers/" + old + "/json":
 			fmt.Fprintf(w, `{"Id":"%s","Config":{},"HostConfig":{},"State":{"Running":true}}`, old)
 		case "/containers/create":
@@ -135,6 +151,14 @@ func TestComposeSnapshotRealParserAndCreateRequest(t *testing.T) {
 	go server.Serve(listener)
 	runner.socket = socket
 	u := NewWithRunner(dir, dir, socket, runner)
+	if err := u.runSnapshot(ctx, dir, args, pull, "pull", "--policy", "always", "web"); err != nil {
+		t.Fatalf("private reviewed pull: %v", err)
+	}
+	select {
+	case <-pulled:
+	default:
+		t.Fatal("Compose did not send the reviewed pull to the Engine")
+	}
 	err = u.runSnapshot(ctx, dir, args, input, "up", "-d", "--no-deps", "--force-recreate", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "300", "--remove-orphans=false", "web")
 	select {
 	case <-captured:

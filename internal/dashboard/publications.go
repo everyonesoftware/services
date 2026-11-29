@@ -130,16 +130,19 @@ func (s *Server) newPublicationHandler(token string, legacyAllowed map[string]st
 			http.Error(w, "Image repository is outside credential scope", http.StatusForbidden)
 			return
 		}
-		var ingressEpoch string
+		var evidence publisherReceiptEvidence
 		if managed {
-			if err := s.publisherProvenance(r.Context(), key, publication, &ingressEpoch); err != nil {
+			if err := s.publisherProvenance(r.Context(), key, publication, &evidence); err != nil {
 				publisherReconciliationError(w, err)
 				return
 			}
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 		defer cancel()
-		evidence := publisherReceiptEvidence{Epoch: ingressEpoch, ReceivedAt: time.Now().UTC()}
+		evidence.ReceivedAt = time.Now().UTC()
+		if evidence.Binding.Revision > 0 {
+			ctx = updates.WithVerifiedPublicationBinding(ctx, evidence.Binding)
+		}
 		result, err := receiver.AcceptPublication(ctx, publication)
 		if err != nil {
 			if errors.Is(err, updates.ErrPublicationConflict) {
@@ -154,12 +157,13 @@ func (s *Server) newPublicationHandler(token string, legacyAllowed map[string]st
 			return
 		}
 		if result == "accepted" {
+			s.queuePublicationCheck(publication)
 			s.queuePublishedRegistryTags(publication.Repository)
 		}
 		if managed {
 			if proof, ok := receiver.(interface {
 				PublicationEventReceivedAt(context.Context, groups.ImagePublication) (time.Time, error)
-			}); ok && ingressEpoch != "" && result != "stale" {
+			}); ok && evidence.Epoch != "" && result != "stale" {
 				evidence.ReceivedAt, err = proof.PublicationEventReceivedAt(ctx, publication)
 				if err != nil {
 					publisherReconciliationError(w, errPublisherUnavailable)

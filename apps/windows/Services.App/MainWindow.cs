@@ -68,7 +68,76 @@ public sealed class MainWindow:Window
  async void LogViewChanged(object? sender,ScrollViewerViewChangedEventArgs args){var scroll=Find<ScrollViewer>("LogScroll");if(programmaticLogScroll){lastLogOffset=scroll.VerticalOffset;if(!args.IsIntermediate)programmaticLogScroll=false;return;}if(closed||selected is null||Find<Grid>("LogPanel").Visibility!=Visibility.Visible)return;bool browsing=scroll.VerticalOffset<lastLogOffset&&scroll.ScrollableHeight-scroll.VerticalOffset>24;lastLogOffset=scroll.VerticalOffset;if(browsing&&Find<ToggleButton>("FollowLogsButton").IsChecked==true){StopLogs(false);Find<Button>("OlderLogsButton").IsEnabled=logPage?.HasMore==true;}if(!args.IsIntermediate&&scroll.VerticalOffset<=80&&logPage?.HasMore==true&&!logBusy&&Find<ToggleButton>("FollowLogsButton").IsChecked!=true)await ReadLogsAsync(true);}
  static string Pretty(JsonElement element)=>JsonSerializer.Serialize(element,new JsonSerializerOptions{WriteIndented=true});
  async Task CheckImagesAsync(){var c=session.Client;long generation=session.Generation;if(c is null||!healthySnapshot||uncertain||!await requests.WaitAsync(0))return;busy=true;RenderActions();try{await c.CheckImagesAsync(session.Token);if(generation==session.Generation)Notice("Image check completed. Refreshing observations.",InfoBarSeverity.Informational);}catch(Exception e){if(generation==session.Generation){uncertain=e is MutationUncertainException;Notice(SafeError(e));}}finally{busy=false;requests.Release();RenderActions();}await RefreshAsync();}
- async Task ReviewUpdateAsync(){var c=session.Client;var target=selected;long generation=session.Generation;if(c is null||target is null||!healthySnapshot||busy||uncertain||!target.CanUpdate)return;string identity=target.ReviewIdentity;var detail=new StackPanel{Spacing=12};detail.Children.Add(Text("The server will pull images and recreate this project's services. Review the proposed images before submitting."));foreach(var container in target.Containers)detail.Children.Add(Text($"{container.Name}\n{container.Image}\nCurrent: {container.CurrentDigest??"unknown"}\nProposed: {container.ProposedDigest??"not reported"}",13));var dialog=new ContentDialog{XamlRoot=root.XamlRoot,Title=$"Update {target.Name}?",Content=new ScrollViewer{Content=detail,MaxHeight=420},PrimaryButtonText="Update project",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};if(await dialog.ShowAsync()!=ContentDialogResult.Primary)return;if(generation!=session.Generation||closed||uncertain||!await requests.WaitAsync(0))return;busy=true;RenderActions();try{var fresh=await c.ProjectsAsync(session.Token);var active=await c.OperationsAsync(session.Token);var health=await c.MonitorAsync(session.Token);var current=ProjectPolicy.WithOperations(fresh,active).FirstOrDefault(p=>p.Name==target.Name);if(generation!=session.Generation||closed)return;if(current is null||!current.CanUpdate||current.ReviewIdentity!=identity||health.Health(DateTimeOffset.UtcNow)!="Monitoring connected"){Notice("Project or monitoring changed after review. Refresh and review again; no update was submitted.");return;}var op=await c.UpdateProjectAsync(current.Name,session.Token);if(generation==session.Generation){uncertain=true;Notice($"Accepted operation {op.Id} · {op.State}. Track it in Activity.",InfoBarSeverity.Informational);}}catch(Exception e){if(generation==session.Generation){uncertain=e is MutationUncertainException;Notice(SafeError(e));}}finally{busy=false;requests.Release();RenderActions();}await RefreshAsync();}
+ async Task ReviewUpdateAsync()
+ {
+  var c=session.Client;var target=selected;long generation=session.Generation;var token=session.Token;
+  bool IsCurrent()=>!closed&&generation==session.Generation&&ReferenceEquals(c,session.Client);
+  bool CanContinue()=>IsCurrent()&&ReferenceEquals(target,selected)&&healthySnapshot&&!uncertain;
+  if(c is null||target is null||!target.CanUpdate||!CanContinue()||busy||!await requests.WaitAsync(0))return;
+  bool submitting=false;
+  const string checking="Checking running images and registry tags for this project…";
+  busy=true;RenderActions();
+  try
+  {
+   Notice(checking,InfoBarSeverity.Informational);
+   var review=await c.ReviewProjectUpdateAsync(target,token);
+   if(!CanContinue())return;
+   string? rollback=review.RollbackServices.Count==0?null:
+    $"Registry rollback detected for {string.Join(", ",review.RollbackServices)}. The older images are not offered as updates.";
+   if(review.State!=ProjectReviewState.Available)
+   {
+    if(review.State==ProjectReviewState.AlreadyCurrent)Notice("Already current. The running images match the checked tags; no update was submitted.",InfoBarSeverity.Informational);
+    else if(review.State==ProjectReviewState.Blocked)Notice("A project operation is active. Check Activity before reviewing again.");
+    else Notice(rollback??"Unable to verify a project update. No update was submitted.");
+    return;
+   }
+   Find<InfoBar>("Notice").IsOpen=false;
+   var detail=new StackPanel{Spacing=12};
+   detail.Children.Add(Text("The checked tags point to different images. Different does not mean newer. Services may be recreated and briefly interrupted. This action does not offer rollback."));
+   if(rollback is not null)detail.Children.Add(Text(rollback));
+   foreach(var image in review.Targets)detail.Children.Add(Text($"{image.Service}\n{image.Reference}\nReviewed digest: {image.Digest}",13));
+   var dialog=new ContentDialog{XamlRoot=root.XamlRoot,Title=$"Update {target.Name}?",Content=new ScrollViewer{Content=detail,MaxHeight=420},PrimaryButtonText="Update project",CloseButtonText="Cancel",DefaultButton=ContentDialogButton.Close};
+   if(await dialog.ShowAsync()!=ContentDialogResult.Primary||!CanContinue())return;
+   var inventory=c.ProjectsAsync(token);var active=c.OperationsAsync(token);var health=c.MonitorAsync(token);
+   await Task.WhenAll(inventory,active,health);
+   if(!CanContinue())return;
+   var current=ProjectPolicy.WithOperations(await inventory,await active).SingleOrDefault(p=>p.Name==target.Name);
+   if(current is null||current.UpdateState is not null||
+      !review.Targets.All(image=>current.Containers.Any(member=>member.Project==target.Name&&member.State=="running"&&
+       member.Service==image.Service&&member.Image==image.Reference))||
+      (await health).Health(DateTimeOffset.UtcNow)!="Monitoring connected")
+   {
+    Notice("Project or monitoring changed after review. Refresh and review again; no update was submitted.");return;
+   }
+   submitting=true;
+   var op=await c.UpdateProjectAsync(review,token);
+   if(IsCurrent()){uncertain=true;Notice($"Accepted operation {op.Id} · {op.State}. Track it in Activity.",InfoBarSeverity.Informational);}
+  }
+  catch(Exception e)
+  {
+   if(IsCurrent())
+   {
+    uncertain=e is MutationUncertainException;
+    Notice(e switch{
+     SessionExpiredException or MutationUncertainException=>SafeError(e),
+     _ when !submitting=>"Unable to verify a project update. No update was submitted.",
+     ApiException {Status:409}=>"The reviewed update is no longer eligible. Refresh and review again; check Activity for any active operation.",
+     _=>SafeError(e)
+    });
+   }
+  }
+  finally
+  {
+   busy=false;requests.Release();
+   if(!closed)
+   {
+    var notice=Find<InfoBar>("Notice");
+    if(notice.Message==checking)notice.IsOpen=false;
+    RenderActions();
+   }
+  }
+  if(submitting&&IsCurrent())await RefreshAsync();
+ }
  void StopLogs(bool clear=true){logLifetime.Cancel();logLifetime=new();logBusy=false;logScrollRevision++;programmaticLogScroll=false;Find<ToggleButton>("FollowLogsButton").IsChecked=false;if(clear){logs.Clear();logPage=null;Find<TextBlock>("LogText").Text="";Find<TextBlock>("LogWarnings").Text="";}}
  async Task ResetLogsAsync(){StopLogs();await ReadLogsAsync(false);}
  async Task ReadLogsAsync(bool older){var c=session.Client;var project=selected;long generation=session.Generation;var scopeToken=logLifetime.Token;if(c is null||project is null||logBusy||older&&logPage?.HasMore!=true)return;logBusy=true;Find<Button>("OlderLogsButton").IsEnabled=false;try{var page=await c.LogsAsync(new(project.Name,selectedContainer,older?logPage?.NextCursor:null),scopeToken);if(scopeToken.IsCancellationRequested||generation!=session.Generation||closed)return;if(older){logPage=page with{NextAfter=logPage?.NextAfter};}else logPage=page;logs.Merge(page.Entries,older);RenderLogs(page,older);}catch(OperationCanceledException){}catch(Exception e){if(!scopeToken.IsCancellationRequested&&generation==session.Generation){Find<TextBlock>("LogWarnings").Text=SafeError(e);if(e is LogResetRequiredException){logPage=null;Find<ToggleButton>("FollowLogsButton").IsChecked=false;}}}finally{if(!scopeToken.IsCancellationRequested){logBusy=false;Find<Button>("OlderLogsButton").IsEnabled=logPage?.HasMore==true&&!Find<ToggleButton>("FollowLogsButton").IsChecked.GetValueOrDefault();}}}

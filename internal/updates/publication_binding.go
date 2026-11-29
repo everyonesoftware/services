@@ -18,6 +18,15 @@ type PublicationBinding struct {
 	Revision         int64  `json:"revision"`
 }
 
+type verifiedPublicationBindingKey struct{}
+
+// WithVerifiedPublicationBinding marks a receipt authorized by an independently
+// verified provider connection. Never derive this binding from receipt claims.
+// Acceptance checks the committed binding again in the same transaction.
+func WithVerifiedPublicationBinding(ctx context.Context, binding PublicationBinding) context.Context {
+	return context.WithValue(ctx, verifiedPublicationBindingKey{}, binding)
+}
+
 type bindingQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }

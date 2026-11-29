@@ -132,7 +132,7 @@ func (s *Server) discoverPublisherRepositories(parent context.Context, state *pu
 			}
 			recovering := c.Reconciliation != nil && c.Reconciliation.State != "awaiting_publication" && c.Reconciliation.State != "reconciled"
 			if (binding.SourceRepository == "" && binding.RepositoryID == 0) || (binding.RepositoryID == repo.ID && binding.InstallationID == repo.InstallationID && (binding.SourceRepository != repo.FullName || previousName != repo.FullName || recovering)) {
-				if bindingErr = reconcileAndReadPublicationBinding(ctx, bindingProvider, binding, storedRepository(repo)); bindingErr != nil {
+				if _, bindingErr = reconcileAndReadPublicationBinding(ctx, bindingProvider, binding, storedRepository(repo)); bindingErr != nil {
 					c.Reconciliation = publisherReconciliation(*c, repo.FullName, "unavailable")
 				} else {
 					c.Reconciliation = publisherReconciliation(*c, repo.FullName, "awaiting_publication")

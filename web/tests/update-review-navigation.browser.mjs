@@ -7,7 +7,7 @@ const server = await createServer({ root: fileURLToPath(new URL('../', import.me
 await server.listen()
 const browser = await chromium.launch({ ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: process.env.BROWSER_CHANNEL || 'msedge' }), headless: true })
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
-const project = name => ({ name, status: 'healthy', containers: [{ id: `${name}-web`, name: `${name}-web`, project: name, service: 'web', image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable: true, currentDigest: 'sha256:old', proposedDigest: 'sha256:new' }] })
+const project = name => ({ name, status: 'healthy', containers: [{ id: `${name}-web`, name: `${name}-web`, project: name, service: 'web', image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable: true, updateStatus: 'available', currentDigest: `sha256:${'a'.repeat(64)}`, proposedDigest: `sha256:${'b'.repeat(64)}` }] })
 const errors = []
 const failures = []
 try {
@@ -20,15 +20,22 @@ try {
     const writes = []
     const reads = { projects: 0, monitor: 0, operations: 0, icons: 0 }
     let operations = [], terminalObserved = false
-    const receipt = { id: `old-alpha-${target}`, project: 'alpha', action: 'update', state: target === 'alpha' ? 'complete' : 'queued', messages: [] }
+    const receipt = { id: `old-alpha-${target}`, project: 'alpha', action: 'update project', state: target === 'alpha' ? 'complete' : 'queued', messages: [] }
+    const observedProject = name => {
+      const result = project(name)
+      if (name === 'alpha' && terminalObserved) result.containers[0].proposedDigest = `sha256:${'c'.repeat(64)}`
+      return result
+    }
     await page.route('**/api/**', async route => {
       const request = route.request(), path = new URL(request.url()).pathname
+      if (path.endsWith('/update-review')) return route.fulfill({ json: { project: observedProject(path.split('/')[3]) } })
       if (request.method() !== 'GET') {
         writes.push(`${request.method()} ${path}`)
         if (path === '/api/projects/alpha/update') {
+          receipt.updateTargets = request.postDataJSON().targets
           submitted.resolve()
           await held.promise
-          return route.fulfill({ json: receipt })
+          return route.fulfill({ status: 202, json: receipt })
         }
         return route.fulfill({ status: 500, body: 'Unexpected mutation' })
       }
@@ -39,9 +46,7 @@ try {
         // This request follows observation of the terminal operation, so it can
         // reconcile inventory before opening a same-project *new-image* review.
         if (terminalObserved) reconciled.resolve()
-        const alpha = project('alpha')
-        if (terminalObserved) alpha.containers[0].proposedDigest = 'sha256:next-image'
-        return route.fulfill({ json: { projects: [alpha, project('beta')] } })
+        return route.fulfill({ json: { projects: [observedProject('alpha'), observedProject('beta')] } })
       }
       if (path === '/api/monitor') { reads.monitor++; return route.fulfill({ json: { connected: true, lastChecked: new Date().toISOString(), incidents: [], events: [] } }) }
       if (path === '/api/operations') { reads.operations++; terminalObserved ||= operations.some(item => item.state === 'complete'); return route.fulfill({ json: { operations } }) }
@@ -105,7 +110,8 @@ try {
   let submissions = 0
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
-    if (route.request().method() !== 'GET') { submissions++; return route.fulfill({ json: { id: 'current', project: 'alpha', action: 'update', state: 'queued', messages: [] } }) }
+    if (path === '/api/projects/alpha/update-review') return route.fulfill({ json: { project: project('alpha') } })
+    if (route.request().method() !== 'GET') { submissions++; return route.fulfill({ status: 202, json: { id: 'current', project: 'alpha', action: 'update project', state: 'queued', messages: [], updateTargets: route.request().postDataJSON().targets } }) }
     const fixtures = { '/api/auth/status': { setupRequired: false }, '/api/auth/me': { user: { id: 'fixture', username: 'Fixture', role: 'admin' } }, '/api/projects': { projects: [project('alpha')] }, '/api/monitor': { connected: true, lastChecked: new Date().toISOString(), incidents: [], events: [] }, '/api/operations': { operations: [] }, '/api/icons': { available: true, icons: [] } }
     return route.fulfill({ json: fixtures[path] ?? {} })
   })

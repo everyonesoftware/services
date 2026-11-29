@@ -5,7 +5,7 @@ import { createServer } from '../node_modules/vite/dist/node/index.js'
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const server = await createServer({ root: fileURLToPath(new URL('../', import.meta.url)), server: { host: '127.0.0.1', port: 0, hmr: false } })
 await server.listen()
-const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true })
+const browser = await chromium.launch({ ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: process.env.BROWSER_CHANNEL || 'msedge' }), headless: true })
 const page = await browser.newPage({ viewport: { width: 1200, height: 900 } })
 const errors = []
 page.on('pageerror', error => errors.push(error.message))
@@ -13,7 +13,7 @@ let operations = []
 let updateAvailable = true
 let submissions = 0
 let rejectUpdate = false
-const operation = { id: 'update-1', project: 'media', action: 'update', state: 'queued', queuedAt: new Date().toISOString(), messages: [] }
+const operation = { id: 'update-1', project: 'media', action: 'update project', state: 'queued', queuedAt: new Date().toISOString(), messages: [] }
 const wait = async predicate => { for (let i = 0; i < 150; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)) } throw new Error('Timed out waiting for assertion') }
 const filter = name => page.getByRole('menuitemradio', { name: new RegExp(`^${name}`), includeHidden: true })
 const chooseFilter = async name => {
@@ -21,15 +21,17 @@ const chooseFilter = async name => {
   await filter(name).click()
 }
 const refresh = async () => { await page.getByRole('button', { name: /Refresh/ }).click() }
+const project = () => ({ name: 'media', status: 'healthy', containers: [{ id: 'media-1', name: 'media-web-1', service: 'web', project: 'media', image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable, updateStatus: updateAvailable ? 'available' : 'current', currentDigest: `sha256:${'a'.repeat(64)}`, proposedDigest: `sha256:${'b'.repeat(64)}` }] })
 await page.route('**/api/**', async route => {
   const path = new URL(route.request().url()).pathname
   if (path === '/api/auth/status') return route.fulfill({ json: { setupRequired: false } })
   if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: 'fixture-admin', username: 'Browser fixture', role: 'admin' } } })
+  if (path === '/api/projects/media/update-review') return route.fulfill({ json: { project: project() } })
   if (path === '/api/projects/media/update') {
     submissions++
-    return rejectUpdate ? route.fulfill({ status: 409, body: 'Fixture submission rejected' }) : route.fulfill({ json: operation })
+    return rejectUpdate ? route.fulfill({ status: 409, body: 'Fixture submission rejected' }) : route.fulfill({ status: 202, json: { ...operation, updateTargets: route.request().postDataJSON().targets } })
   }
-  if (path === '/api/projects') return route.fulfill({ json: { projects: [{ name: 'media', status: 'healthy', containers: [{ id: 'media-1', name: 'media-web-1', service: 'web', project: 'media', image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable }] }] } })
+  if (path === '/api/projects') return route.fulfill({ json: { projects: [project()] } })
   if (path === '/api/monitor') return route.fulfill({ json: { connected: true, lastChecked: new Date().toISOString(), error: null, incidents: [], events: [], notificationConfigured: false } })
   if (path === '/api/operations') return route.fulfill({ json: { operations } })
   if (path === '/api/icons') return route.fulfill({ json: { available: false, icons: [] } })
@@ -67,7 +69,7 @@ try {
   rejectUpdate = true
   await page.getByRole('button', { name: /Review 1 update/ }).click()
   await page.getByRole('button', { name: 'Confirm & update', exact: true }).click()
-  await page.getByRole('alert').getByText('Fixture submission rejected', { exact: true }).waitFor()
+  await page.getByRole('alert').getByText(/Fixture submission rejected/).waitFor()
   assert.equal(await page.locator('.update-dialog').isVisible(), true)
   await page.getByRole('button', { name: 'Close', exact: true }).click()
   operations = [{ ...operation, state: 'complete' }]

@@ -19,7 +19,6 @@ type Source interface {
 }
 type Checker interface {
 	CheckNow(context.Context, []groups.Container) error
-	Apply([]groups.Container)
 }
 type VerifiedUpdater interface {
 	Pull(context.Context, groups.Container) error
@@ -33,6 +32,7 @@ type Executor struct {
 	Engine           *Engine
 	Storage          StorageMount
 	Project, Service string
+	allowUnreviewed  bool // Only legacy execution fixtures may bypass reviewed intents.
 }
 
 var reviewedImageID = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -88,22 +88,36 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 	if err != nil {
 		return fmt.Errorf("fresh Docker preflight: %w", err)
 	}
-	selectedProject := make([]groups.Container, 0, len(containers))
-	for _, c := range containers {
-		if c.Project == o.Project {
-			selectedProject = append(selectedProject, c)
-		}
-	}
-	containers = selectedProject
+	containers = groups.UpdateProjectInventory(containers, o.Project)
 	chooseSource := o.Action == ChangeImageAction
+	action := o.PublicAction()
+	reviewedAction := o.Action == reviewedProjectAction || o.Action == reviewedContainerAction
+	legacyAction := o.Action == "update project" || o.Action == "update"
+	if reviewedAction && !ValidUpdateTargets(o.UpdateTargets) || legacyAction && !w.allowUnreviewed {
+		return errors.New("This queued update has no verified review; review again")
+	}
 	if !chooseSource {
 		if w.Checker == nil {
 			return errors.New("fresh registry checking is not configured")
 		}
-		if err = w.Checker.CheckNow(ctx, containers); err != nil {
+		// Registry reservations expire after three minutes. Bound this entire
+		// batch below that lease, independently of the Compose operation limit.
+		checkCtx, cancelCheck := context.WithTimeout(ctx, 2*time.Minute)
+		err = w.Checker.CheckNow(checkCtx, containers)
+		cancelCheck()
+		if err != nil {
 			return fmt.Errorf("fresh registry preflight: %w", err)
 		}
-		w.Checker.Apply(containers)
+		if reviewedAction {
+			latest, err := w.Source.Containers()
+			if err != nil {
+				return fmt.Errorf("recheck Docker inventory: %w", err)
+			}
+			fresh := groups.UpdateProjectInventory(latest, o.Project)
+			if !groups.SameUpdateInventory(containers, fresh) {
+				return errors.New("Docker inventory changed during the registry check; review again")
+			}
+		}
 	}
 	members := []groups.Container{}
 	var target *groups.Container
@@ -120,7 +134,7 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 	if len(members) == 0 {
 		return errors.New("project no longer exists")
 	}
-	if o.Action != "update project" {
+	if action != "update project" {
 		if target == nil {
 			return errors.New("target container no longer exists")
 		}
@@ -150,21 +164,38 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 				Source: intent.Source, Service: target.Service, Reference: intent.Reference,
 				RunningImageID: intent.RunningImageID, LocalImageID: intent.LocalImageID,
 			})
-		} else if o.Action != "update" {
+		} else if action != "update" {
 			return errors.New("unknown operation action")
 		}
-		// Validate the whole project, but select only the explicitly requested service.
-		for i := range members {
-			members[i].UpdateAvailable = members[i].Service == target.Service
+		if len(o.UpdateTargets) == 0 {
+			// Explicit source changes select only the bound service.
+			for i := range members {
+				members[i].UpdateAvailable = members[i].Service == target.Service
+			}
 		}
+	}
+	var reviewed map[string]string
+	if reviewedAction {
+		var alreadyCurrent map[string]bool
+		reviewed, alreadyCurrent, err = matchReviewedTargets(members, o.UpdateTargets, target)
+		if err != nil {
+			return err
+		}
+		if len(reviewed) == 0 {
+			progress("Already current: the running images match the registry; no containers were restarted")
+			return nil
+		}
+		ctx = composeupdate.WithReviewedDigests(ctx, reviewed)
+		ctx = composeupdate.WithAlreadyCurrentServices(ctx, alreadyCurrent)
 	}
 	self := o.Project == w.Project
 	if self && w.Service == "" {
 		return errors.New("Services service identity is not configured")
 	}
-	progress("Starting Compose " + o.Action + " for " + o.Project)
+	progress("Starting Compose " + action + " for " + o.Project)
 	ctx = composeupdate.WithNetworkRuntime(ctx, composeupdate.NetworkRuntime{
 		CheckNamespaceConsumers: w.Engine.CheckNamespaceConsumers,
+		CheckNamespaceScope:     w.Engine.checkNamespaceScope,
 		Inspect: func(ctx context.Context, reference string) (composeupdate.NetworkContainer, error) {
 			actual, err := w.Engine.Inspect(ctx, reference)
 			return composeupdate.NetworkContainer{ID: actual.ID, Image: actual.Image, Name: actual.Name,
@@ -188,7 +219,7 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 			return image, err
 		}
 		for _, member := range members {
-			if self && member.Service == w.Service && member.UpdateAvailable && member.Image == reference {
+			if self && member.Service == w.Service && member.UpdateAvailable && (member.Image == reference || composeupdate.ReviewedDigestReference(member.Image, reviewed[member.Service]) == reference) {
 				old, err := w.Engine.Inspect(ctx, member.ID)
 				if err != nil {
 					return "", err
@@ -196,11 +227,18 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 				// Reattaching the installed immutable image does not introduce a
 				// new worker protocol or storage capability requirement.
 				if old.Image != image {
-					if err := w.Engine.validateWorkerImage(ctx, reference, w.Storage.Type == "bind"); err != nil {
+					checkReference := reference
+					if len(reviewed) != 0 {
+						checkReference = image
+					}
+					if err := w.Engine.validateWorkerImage(ctx, checkReference, w.Storage.Type == "bind"); err != nil {
 						return "", err
 					}
 				}
 			}
+		}
+		if len(reviewed) != 0 {
+			return image, nil // The planner persists one final validated plan.
 		}
 		err = w.Store.Change(id, func(operation *Operation) {
 			if operation.ExpectedImages == nil {
@@ -220,6 +258,19 @@ func (w *Executor) Execute(parent context.Context, id string) (result error) {
 	})
 	if err == nil {
 		progress("Compose operation completed successfully")
+		if len(reviewed) != 0 {
+			refresh, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			var changed []groups.Container
+			for _, member := range members {
+				if reviewed[member.Service] != "" {
+					changed = append(changed, member)
+				}
+			}
+			if w.Checker.CheckNow(refresh, changed) != nil {
+				progress("The image was verified locally, but the registry could not be rechecked")
+			}
+		}
 	}
 	return err
 }

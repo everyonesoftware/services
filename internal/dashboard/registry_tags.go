@@ -199,7 +199,9 @@ func (s *Server) checkRegistryTags(ctx context.Context, request registryTagSweep
 				case <-sweep.Done():
 					return
 				}
-				if sweep.Err() == nil {
+				// The caller can observe its cancellation before it propagates
+				// to the sweep timeout context. Don't start another lookup then.
+				if ctx.Err() == nil && sweep.Err() == nil {
 					job.attempted = true
 					job.result, _ = s.lookupRegistryTagResult(sweep, job.reference, job.digests)
 				}

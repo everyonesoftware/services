@@ -26,6 +26,7 @@ export type Container = {
   registryTags?: RegistryTagsResult
   imageChangeAvailable?: boolean
   state: string
+  oneShot?: boolean
   health?: string
   monitorStatus?: string
   monitorSnoozedUntil?: string
@@ -39,11 +40,13 @@ export type Container = {
   proposedDigest?: string
   updateAvailable?: boolean
   updateStatus?: string
+  updateRelation?: 'newer' | 'different'
   updateError?: string
   updateCheckedAt?: string
   updatePublication?: ImagePublication
 }
 export type Project = { name: string; status: string; updateAvailable?: boolean; updateState?: 'queued' | 'running' | 'refreshing'; containers: Container[] }
+export type ProjectUpdateTarget = { service: string; reference: string; digest: string }
 export type ImageChangeRequest = { reference: string; runningImageId: string } & (
   { source: 'registry' } | { source: 'local'; localImageId: string }
 )
@@ -62,6 +65,7 @@ export type Operation = {
   project: string
   action: string
   target?: string
+  updateTargets?: ProjectUpdateTarget[]
   state: 'queued' | 'running' | 'complete' | 'error'
   phase?: string
   selfUpdate?: boolean

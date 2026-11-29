@@ -42,14 +42,24 @@ func readComposeSnapshot(ctx context.Context, runner Runner, dir string, args []
 }
 
 func pinnedSnapshot(snapshot composeSnapshot, member groups.Container, image string) ([]byte, error) {
-	if !fullImageID.MatchString(image) {
-		return nil, errors.New("selected image has no full immutable ID")
-	}
 	var services map[string]composeSnapshot
-	if json.Unmarshal(snapshot["services"], &services) != nil || services[member.Service] == nil {
-		return nil, errors.New("selected service is missing from resolved Compose config")
+	if json.Unmarshal(snapshot["services"], &services) != nil {
+		return nil, errors.New("invalid resolved Compose services")
+	}
+	if err := pinSnapshotService(snapshot, services, member, image); err != nil {
+		return nil, err
+	}
+	return snapshotWithServices(snapshot, services)
+}
+
+func pinSnapshotService(snapshot composeSnapshot, services map[string]composeSnapshot, member groups.Container, image string) error {
+	if !fullImageID.MatchString(image) {
+		return errors.New("selected image has no full immutable ID")
 	}
 	service := services[member.Service]
+	if service == nil {
+		return errors.New("selected service is missing from resolved Compose config")
+	}
 	// These are resolved from the project environment at container creation,
 	// not serialised as values by Compose config. Do not re-resolve them or
 	// start a partially configured container with the empty snapshot env-file.
@@ -60,17 +70,17 @@ func pinnedSnapshot(snapshot composeSnapshot, member groups.Container, image str
 			continue
 		}
 		if json.Unmarshal(service[kind], &sources) != nil || json.Unmarshal(snapshot[kind], &definitions) != nil {
-			return nil, errors.New("invalid resolved Compose config or secret sources")
+			return errors.New("invalid resolved Compose config or secret sources")
 		}
 		for _, source := range sources {
 			if definitions[source.Source].Environment != "" {
-				return nil, errors.New("environment-backed Compose configs and secrets are not supported for an explicit image change")
+				return errors.New("environment-backed Compose configs and secrets are not supported for a pinned image change")
 			}
 		}
 	}
 	var labels map[string]string
 	if raw := service["labels"]; raw != nil && json.Unmarshal(raw, &labels) != nil {
-		return nil, errors.New("invalid resolved Compose labels")
+		return errors.New("invalid resolved Compose labels")
 	}
 	if labels == nil {
 		labels = map[string]string{}
@@ -88,6 +98,10 @@ func pinnedSnapshot(snapshot composeSnapshot, member groups.Container, image str
 	labels[groups.PinnedComposeImageLabel] = escape(member.Image)
 	service["labels"], _ = json.Marshal(labels)
 	service["image"], _ = json.Marshal(strings.TrimPrefix(image, "sha256:"))
+	return nil
+}
+
+func snapshotWithServices(snapshot composeSnapshot, services map[string]composeSnapshot) ([]byte, error) {
 	model := make(composeSnapshot, len(snapshot))
 	for key, value := range snapshot {
 		model[key] = value

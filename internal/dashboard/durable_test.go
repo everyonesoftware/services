@@ -26,19 +26,19 @@ func TestDurableProjectSubmissionAllowsGuardedSelfAndSurvivesNewServer(t *testin
 	defer store.Close()
 	s := New(nil, 1)
 	s.SetDurableOperations(store, "services", nil)
-	request := httptest.NewRequest("POST", "http://localhost/api/projects/services/update", nil)
+	request := httptest.NewRequest("POST", "http://localhost/api/projects/services/update", reviewedUpdateBody("services"))
 	request.Header.Set("Origin", "http://localhost")
 	request.Header.Set("Idempotency-Key", "request-1")
 	response := httptest.NewRecorder()
 	s.ServeHTTP(response, request)
-	if response.Code != http.StatusAccepted {
+	if response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"action":"update project"`) {
 		t.Fatalf("%d %s", response.Code, response.Body.String())
 	}
 	s = New(nil, 2)
 	s.SetDurableOperations(store, "services", nil)
 	response = httptest.NewRecorder()
 	s.ServeHTTP(response, httptest.NewRequest("GET", "http://localhost/api/operations", nil))
-	if !strings.Contains(response.Body.String(), `"selfUpdate":true`) {
+	if !strings.Contains(response.Body.String(), `"selfUpdate":true`) || !strings.Contains(response.Body.String(), `"action":"update project"`) {
 		t.Fatal(response.Body.String())
 	}
 	response = httptest.NewRecorder()

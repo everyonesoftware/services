@@ -89,10 +89,13 @@ func OpenPublicationStore(path string) (*PublicationStore, error) {
 		return fail(err)
 	}
 	s := &PublicationStore{db: db}
-	if err = s.initReconciliations(); err != nil {
+	if err = s.initRegistryChecks(); err != nil {
 		return fail(err)
 	}
 	if err = s.initRepositoryBindings(); err != nil {
+		return fail(err)
+	}
+	if err = s.initVerifiedPublicationTags(); err != nil {
 		return fail(err)
 	}
 	return s, nil
@@ -108,9 +111,7 @@ func (s *PublicationStore) accept(ctx context.Context, p groups.ImagePublication
 	if published.After(time.Now().Add(5 * time.Minute)) {
 		return "", errors.New("publication timestamp exceeds permitted five-minute clock skew")
 	}
-	// Tag order has no semantic meaning for an atomic publication.
-	sort.Strings(p.Tags)
-	payload, err := json.Marshal(p)
+	payload, err := canonicalPublicationPayload(p)
 	if err != nil {
 		return "", err
 	}
@@ -139,12 +140,16 @@ func (s *PublicationStore) accept(ctx context.Context, p groups.ImagePublication
 	if !newRepository && !strings.EqualFold(source, p.SourceRepository) {
 		return "", ErrPublicationConflict
 	}
-	if p.SourceRepositoryID != "" {
+	verified, hasEvidence := ctx.Value(verifiedPublicationBindingKey{}).(PublicationBinding)
+	if p.SourceRepositoryID != "" || hasEvidence {
 		binding, err := publicationRepositoryBinding(ctx, tx, p.Repository)
 		if err != nil {
 			return "", err
 		}
-		if binding.RepositoryID != 0 && p.SourceRepositoryID != strconv.FormatInt(binding.RepositoryID, 10) {
+		if p.SourceRepositoryID != "" && binding.RepositoryID != 0 && p.SourceRepositoryID != strconv.FormatInt(binding.RepositoryID, 10) {
+			return "", ErrPublicationConflict
+		}
+		if hasEvidence && (binding != verified || verified.RepositoryID <= 0 || verified.InstallationID <= 0 || verified.Revision <= 0 || verified.SourceRepository != p.SourceRepository) {
 			return "", ErrPublicationConflict
 		}
 	}
@@ -220,7 +225,18 @@ func (s *PublicationStore) accept(ctx context.Context, p groups.ImagePublication
 		return "", err
 	}
 	for _, tag := range tagsToApply {
+		if hasEvidence {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO verified_publication_tags(event_id,tag,repository_id,installation_id) VALUES(?,?,?,?)`, id, tag, verified.RepositoryID, verified.InstallationID); err != nil {
+				return "", err
+			}
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO publication_tags(repository,tag,event_id) VALUES(?,?,?) ON CONFLICT(repository,tag) DO UPDATE SET event_id=excluded.event_id`, p.Repository, tag, id); err != nil {
+			return "", err
+		}
+		// Retire older evidence and in-flight reservations atomically. The
+		// receipt may later be evicted; that must not restore an earlier result
+		// recorded when the tag had no receipt.
+		if _, err = tx.ExecContext(ctx, `DELETE FROM registry_checks WHERE repository=? AND tag=?`, p.Repository, tag); err != nil {
 			return "", err
 		}
 	}
@@ -262,6 +278,26 @@ func (s *PublicationStore) accept(ctx context.Context, p groups.ImagePublication
 	}
 	return "accepted", nil
 }
+
+// Tag order has no semantic meaning for an atomic publication.
+func canonicalPublicationPayload(p groups.ImagePublication) ([]byte, error) {
+	p = copyPublication(p)
+	sort.Strings(p.Tags)
+	return json.Marshal(p)
+}
+
+// Evidence is written only for tags advanced by provider-authorized receipts.
+// Old rows cannot be backfilled safely: their exact accepted tags and ingress
+// authority are unknown. The existing event retention cascades to this table,
+// bounding it to at most 64 entries per retained event.
+func (s *PublicationStore) initVerifiedPublicationTags() error {
+	_, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS verified_publication_tags (
+ event_id INTEGER NOT NULL REFERENCES publication_events(id) ON DELETE CASCADE,
+ tag TEXT NOT NULL, repository_id INTEGER NOT NULL, installation_id INTEGER NOT NULL,
+ PRIMARY KEY(event_id,tag));`)
+	return err
+}
+
 func publicationIsStale(p, old groups.ImagePublication) bool {
 	published, _ := time.Parse(time.RFC3339Nano, p.PublishedAt)
 	previous, _ := time.Parse(time.RFC3339Nano, old.PublishedAt)

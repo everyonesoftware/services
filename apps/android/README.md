@@ -6,7 +6,7 @@ A native Kotlin / Jetpack Compose client for an existing Services server. It doe
 
 - Project-first Monitor with search, All / Updates / Attention filters, publisher attention independent of container health, and project/container detail pages.
 - Overview and scoped Logs detail tabs. Logs use opaque server cursors, bounded history, upward loading, paused live follow, explicit reset/rotation errors and source warnings. Leaving the screen cancels its reads.
-- Activity shows server operations and monitor events. Image checks and reviewed project updates use authenticated server operations. A failed/uncertain mutation is not evidence of rollback; inspect Activity before retrying.
+- Activity shows server operations and monitor events. Reviewing a project checks the registry without changing containers; approval submits only the exact displayed service references and digests. A server without fresh review support cannot accept updates from this app. If acceptance is uncertain, inspect Activity before starting a new review; the app does not resubmit.
 - Publishers exposes identity, publication and reconciliation status. Provisioning, approvals, repair and deletion remain in web management.
 - Settings starts with Current Version before Connection. Updates use explicit Check now → Download update → Install update, grouped source-derived What’s new and nested Commit details. No automatic download/install. Android keeps the final installation consent.
 

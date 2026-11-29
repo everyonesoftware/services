@@ -13,7 +13,7 @@ const projectName = 'media / archive #1'
 const containerName = 'web / replica #1'
 const serviceHash = `#service/${encodeURIComponent(projectName)}`
 const containerHash = `${serviceHash}/${encodeURIComponent(containerName)}`
-const container = { id: 'replaceable-id', name: containerName, project: projectName, service: 'web', image: 'ghcr.io/demo/a-long-image-reference-for-layout-verification:latest', state: 'running', health: 'healthy', restartCount: 0, healthOutput: 'GET /health → 200 OK <script>', updateAvailable: true, currentDigest: 'sha256:old', proposedDigest: 'sha256:new' }
+const container = { id: 'replaceable-id', name: containerName, project: projectName, service: 'web', image: 'ghcr.io/demo/a-long-image-reference-for-layout-verification:latest', state: 'running', health: 'healthy', restartCount: 0, healthOutput: 'GET /health → 200 OK <script>', updateAvailable: true, updateStatus: 'available', currentDigest: `sha256:${'a'.repeat(64)}`, proposedDigest: `sha256:${'b'.repeat(64)}` }
 const original = [{ name: projectName, status: 'healthy', containers: [container, { ...container, name: 'sidecar', id: 'sidecar-id', service: 'tailscale', image: 'tailscale/tailscale:latest', health: '', healthOutput: '', updateAvailable: false }] }, { name: 'other', status: 'healthy', containers: [{ ...container, project: 'other', name: 'other-web', updateAvailable: false }] }]
 const base = server.resolvedUrls.local[0]
 const shot = async (page, name) => {
@@ -34,6 +34,7 @@ try {
     let projects = structuredClone(original), connected = true, failProjects = false, failMonitor = false
     await page.route('**/api/**', route => {
       const req = route.request(), path = new URL(req.url()).pathname
+      if (path.endsWith('/update-review')) return route.fulfill({ json: { project: projects.find(item => item.name === projectName) } })
       if (req.method() !== 'GET') writes.push(`${req.method()} ${path}`)
       const fixtures = {
         '/api/auth/status': { setupRequired: false }, '/api/auth/me': { user: { id: 'navigation-fixture', username: 'Fixture', role: 'admin' } },

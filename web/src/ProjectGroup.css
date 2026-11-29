@@ -49,7 +49,7 @@
   .update-dialog.project-update-dialog .digest-comparison span,
   .update-dialog.project-update-dialog .digest-comparison code,
   .update-dialog.project-update-dialog .queue-explanation { font-size: 14px; line-height: 22px; }
-  .update-dialog.project-update-dialog .notice { font-size: 16px; line-height: 24px; }
+  .update-dialog.project-update-dialog .review-feedback { font-size: 16px; line-height: 24px; }
   .update-dialog.project-update-dialog .dialog-actions { flex: none; padding: 14px 20px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
   .update-dialog.project-update-dialog .dialog-actions > span { grid-column: 1 / -1; font-size: 14px; line-height: 20px; }
   .update-dialog.project-update-dialog .dialog-actions .button { min-width: 0; min-height: 48px; font-size: 16px; line-height: 22px; padding: 12px 8px; white-space: normal; }

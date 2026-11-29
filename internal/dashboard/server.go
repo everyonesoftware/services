@@ -78,6 +78,9 @@ type Server struct {
 	publicationTagsMu               sync.Mutex
 	publicationTagsPending          map[string]struct{}
 	publicationTagsActive           bool
+	publicationChecksMu             sync.Mutex
+	publicationChecksPending        map[publicationCheckKey]groups.ImagePublication
+	publicationChecksActive         bool
 	registryTagCache                registryTagCache
 	updater                         ServiceUpdater
 	allowedHosts                    map[string]struct{}
@@ -145,6 +148,7 @@ func newWithActionsAndOrigin(source ContainerSource, updateApplier UpdateApplier
 	s.mux.HandleFunc("POST /api/monitor/resolve", s.resolveMissing)
 	s.mux.HandleFunc("POST /api/monitor/undo", s.undoMissingResolution)
 	s.mux.HandleFunc("POST /api/projects/{name}/update", s.projectUpdate)
+	s.mux.HandleFunc("POST /api/projects/{name}/update-review", s.reviewProjectUpdate)
 	s.mux.HandleFunc("POST /api/updates/check", s.checkUpdates)
 	s.mux.HandleFunc("POST /api/images/published", s.imagePublished)
 	s.mux.HandleFunc("GET /api/version", s.versionInfo)
@@ -209,7 +213,6 @@ func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "One or more registry checks failed", http.StatusBadGateway)
 		return
 	}
-	s.updates.Apply(containers)
 	w.WriteHeader(http.StatusNoContent)
 }
 

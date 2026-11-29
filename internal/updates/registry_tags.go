@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,8 +20,6 @@ const (
 	ghcrTagMaxCount = ghcrTagPageSize * ghcrTagMaxPages
 	ghcrTagWorkers  = 8
 )
-
-var ghcrManifestDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // MatchingGHCRTags checks tag pointers against the running image's known
 // repository digests. An incomplete scan can prove matches, but not absence.
@@ -38,7 +35,7 @@ func (c *RegistryClient) MatchingGHCRTags(ctx context.Context, image string, dig
 	}
 	wanted := make(map[string]bool, len(digests))
 	for _, digest := range digests {
-		if ghcrManifestDigest.MatchString(digest) {
+		if manifestSHA256.MatchString(digest) {
 			wanted[digest] = true
 		}
 	}
@@ -78,7 +75,7 @@ func (c *RegistryClient) MatchingGHCRTags(ctx context.Context, image string, dig
 					continue
 				}
 				_ = response.Body.Close()
-				if digest := response.Header.Get("Docker-Content-Digest"); response.StatusCode == http.StatusOK && ghcrManifestDigest.MatchString(digest) {
+				if digest := response.Header.Get("Docker-Content-Digest"); response.StatusCode == http.StatusOK && manifestSHA256.MatchString(digest) {
 					checks <- check{tag, digest}
 				}
 			}
@@ -107,15 +104,19 @@ func GHCRRepositoryDigests(image string, repoDigests []string) (string, []string
 	if err != nil || ref.apiHost != "ghcr.io" {
 		return "", nil
 	}
+	return ref.canonicalRepository(), ghcrRepositoryDigests(ref, repoDigests)
+}
+
+func ghcrRepositoryDigests(ref imageReference, repoDigests []string) []string {
 	canonical := ref.canonicalRepository()
 	var result []string
 	for _, value := range repoDigests {
 		repository, digest, ok := splitRepoDigest(value)
-		if ok && repository == canonical && ghcrManifestDigest.MatchString(digest) && !slices.Contains(result, digest) {
+		if ok && repository == canonical && manifestSHA256.MatchString(digest) && !slices.Contains(result, digest) {
 			result = append(result, digest)
 		}
 	}
-	return canonical, result
+	return result
 }
 
 func (c *RegistryClient) ghcrTags(ctx context.Context, ref imageReference, base, listURL string) ([]string, string, bool, error) {

@@ -42,7 +42,7 @@ func TestWorkerPersistsExpectedImageAndRejectsIncompatibleSelfImage(t *testing.T
 			defer docker.Close()
 			source := &fixtureSource{members: []groups.Container{{ID: "old", Name: "old-name", Project: project, Service: "services", State: "running", Image: "fixture/image:latest"}}}
 			updater := &imageGateUpdater{}
-			executor := Executor{Store: s, Source: source, Checker: &fixtureChecker{}, Updater: updater, Engine: NewEngine(docker.URL, docker.Client()), Project: "services", Service: "services"}
+			executor := Executor{Store: s, Source: source, Checker: &fixtureChecker{}, Updater: updater, Engine: NewEngine(docker.URL, docker.Client()), Project: "services", Service: "services", allowUnreviewed: true}
 			if err := executor.Execute(context.Background(), o.ID); err == nil {
 				t.Fatal("fixture must stop before apply")
 			}

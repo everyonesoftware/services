@@ -5,7 +5,7 @@ import { Breadcrumb } from './Breadcrumb.tsx'
 import { ContainerArtwork, ProjectArtwork, ProjectUpdateButton, StatusBadge } from './ProjectGroup.tsx'
 import type { ProjectGroupProps } from './ProjectGroup.tsx'
 import { PublicationDetails } from './PublicationDetails.tsx'
-import { availableServices, canUpdateProject, containerStatus, isSnoozed, projectHealthStatus, recentEvents, statusSeverity } from './monitor.ts'
+import { availableServices, canUpdateProject, containerStatus, imageUpdateLabel, imageUpdateOffered, isSnoozed, projectHealthStatus, recentEvents, statusSeverity } from './monitor.ts'
 import { serviceHref } from './navigation.ts'
 import type { Container, MonitorEvent, Project, RegistryTagsResult } from './types.ts'
 import './ServiceDetails.css'
@@ -76,7 +76,7 @@ function ContainerLink({ container, ...props }: DetailProps & { container: Conta
   const observed = currentContainer(props.project, container)
   return <article className="container-row"><div className="container-summary">
     <ContainerArtwork {...props} container={observed} />
-    <a className="container-link" href={serviceHref(props.project.name, observed.name)}><span className="container-link-copy"><strong className="identity-name"><span>{observed.name}</span></strong><span className="container-observation"><code>{observed.image || 'Image not reported'}</code>{statusSeverity(containerStatus(observed)) >= 2 && <span className="container-reason">{observed.monitorReason || `${observed.state}${observed.health ? ` · ${observed.health}` : ''}`}</span>}</span><span className="container-link-meta"><StatusBadge status={observedStatus(observed)} />{observed.updateAvailable && !props.project.updateState && <span className="container-update-note">Image update available</span>}</span></span><span className="navigation-arrow" aria-hidden="true">›</span></a>
+    <a className="container-link" href={serviceHref(props.project.name, observed.name)}><span className="container-link-copy"><strong className="identity-name"><span>{observed.name}</span></strong><span className="container-observation"><code>{observed.image || 'Image not reported'}</code>{statusSeverity(containerStatus(observed)) >= 2 && <span className="container-reason">{observed.monitorReason || `${observed.state}${observed.health ? ` · ${observed.health}` : ''}`}</span>}</span><span className="container-link-meta"><StatusBadge status={observedStatus(observed)} />{!props.project.updateState && (imageUpdateOffered(observed) || observed.updateStatus === 'rollback') && <span className="container-update-note">{imageUpdateLabel(observed)}</span>}</span></span><span className="navigation-arrow" aria-hidden="true">›</span></a>
     <ResolveButton {...props} container={observed} />
   </div></article>
 }
@@ -135,7 +135,7 @@ export function ContainerDetail({ container: rawContainer, onRefreshInventory, .
               {container.state === 'running' && container.monitorStatus !== 'missing' && container.id && container.image && /^ghcr\.io\/[^@]+$/i.test(container.image) && container.imageId && /^sha256:[a-f0-9]{64}$/.test(container.imageId) &&
                 <RegistryTags key={JSON.stringify([container.image, container.imageId])} id={container.id} reference={container.image} runningImageId={container.imageId} saved={container.registryTags} onRefreshInventory={onRefreshInventory} />}
             </Fact>
-            <Fact label="Update status">{project.updateState === 'refreshing' ? 'Refreshing' : !container.currentDigest && (container.imageId || container.updateStatus === 'unknown') ? 'Registry comparison is unknown' : container.updateStatus || (container.updateAvailable ? 'New image available' : 'No update reported')}</Fact>
+            <Fact label="Update status">{project.updateState === 'refreshing' ? 'Refreshing' : imageUpdateOffered(container) || container.updateStatus === 'rollback' ? imageUpdateLabel(container) : !container.currentDigest && (container.imageId || container.updateStatus === 'unknown') ? 'Registry comparison is unknown' : container.updateStatus || 'No update reported'}</Fact>
             <Fact label="Image checked">{dateLabel(container.updateCheckedAt)}</Fact>
           </dl>
           {!container.currentDigest && !!container.imageId && <p className="image-check-note">Docker did not report a repository digest for the running image.</p>}
@@ -143,7 +143,7 @@ export function ContainerDetail({ container: rawContainer, onRefreshInventory, .
           {container.updateError && <p className="notice danger">Image check: {container.updateError}</p>}
           {canChangeImage(project, container) && props.onChangeImage && <button className="button primary image-change-panel-action" type="button" disabled={!!project.updateState || props.actionsDisabled || props.imageChangeDisabled} onClick={event => props.onChangeImage?.(container, event.currentTarget)}>Change image…</button>}
         </div>
-        {container.updateAvailable && !project.updateState && <div className="detail-update-callout"><strong>Review this update through the collected service</strong><p>Affected containers are recreated together through Docker Compose.</p><ProjectUpdateButton {...props} /></div>}
+        {imageUpdateOffered(container) && !project.updateState && <div className="detail-update-callout"><strong>Review this update through the collected service</strong><p>Affected containers are recreated together through Docker Compose.</p><ProjectUpdateButton {...props} /></div>}
       </section>
     </div><aside>
       <section className="detail-section" aria-labelledby="container-details-title"><div className="section-title"><h2 id="container-details-title">Container details</h2></div><dl className="detail-panel detail-facts"><Fact label="Name"><code>{container.name}</code></Fact><Fact label="Container ID"><code>{container.id}</code></Fact><Fact label="Collected service"><a href={serviceHref(project.name)}>{project.name} ↗</a></Fact><Fact label="Compose service"><code>{container.service || 'Not reported'}</code></Fact>{isSnoozed(container.monitorSnoozedUntil) && <Fact label="Alerts snoozed until">{dateLabel(container.monitorSnoozedUntil)}</Fact>}</dl></section>

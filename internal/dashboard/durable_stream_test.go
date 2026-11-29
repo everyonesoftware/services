@@ -21,7 +21,10 @@ func TestDurableLegacyStreamSeparatesAcceptanceFromTerminalResult(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer store.Close()
-			o, _ := store.Submit("services", "update", "target", "key")
+			o, err := store.SubmitReviewedUpdate("services", "update", "target", "key", fixtureReviewTargets("services"))
+			if err != nil {
+				t.Fatal(err)
+			}
 			store.Claim()
 			s := New(fakeSource{}, 1)
 			s.SetDurableOperations(store, "services", nil)
@@ -35,7 +38,7 @@ func TestDurableLegacyStreamSeparatesAcceptanceFromTerminalResult(t *testing.T) 
 				store.Finish(o.ID, failure, false)
 			})
 			defer timer.Stop()
-			r := httptest.NewRequest("POST", "http://localhost/api/containers/target/update", nil)
+			r := httptest.NewRequest("POST", "http://localhost/api/containers/target/update", reviewedUpdateBody("services"))
 			r.Header.Set("Origin", "http://localhost")
 			r.Header.Set("Idempotency-Key", "key")
 			w := httptest.NewRecorder()
@@ -61,7 +64,7 @@ func TestDurableClientDisconnectDoesNotCancelAcceptedWork(t *testing.T) {
 	s.SetDurableOperations(store, "services", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	r := httptest.NewRequest("POST", "http://localhost/api/containers/target/update", nil).WithContext(ctx)
+	r := httptest.NewRequest("POST", "http://localhost/api/containers/target/update", reviewedUpdateBody("web")).WithContext(ctx)
 	r.Header.Set("Origin", "http://localhost")
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
@@ -78,7 +81,7 @@ func TestDurableRoutesRetainSameOriginProtection(t *testing.T) {
 	defer store.Close()
 	s := New(nil, 1)
 	s.SetDurableOperations(store, "services", nil)
-	for _, path := range []string{"/api/projects/services/update", "/api/containers/target/update", "/api/containers/target/pull"} {
+	for _, path := range []string{"/api/projects/services/update-review", "/api/projects/services/update", "/api/containers/target/update", "/api/containers/target/pull"} {
 		r := httptest.NewRequest("POST", "http://localhost"+path, nil)
 		r.Header.Set("Origin", "http://evil.example")
 		w := httptest.NewRecorder()

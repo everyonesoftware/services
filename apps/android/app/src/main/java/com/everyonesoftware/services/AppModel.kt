@@ -8,8 +8,7 @@ import kotlinx.coroutines.*
 import java.io.File
 
 data class Snapshot(val projects: List<Project>, val monitor: Monitor, val operations: List<Operation>, val publishers: Publishers)
-data class UpdateReview(val project: Project, val fingerprint: String)
-fun Project.fingerprint() = name + ":" + updateState + ":" + containers.joinToString("|") { "${it.id}:${it.state}:${it.currentDigest}:${it.proposedDigest}:${it.updateAvailable}" }
+internal data class UpdateReview(val offer: ProjectUpdateOffer, val result: ProjectUpdateReview? = null)
 class AppModel(application: Application): AndroidViewModel(application) {
  private val store = SessionStore(application)
  var api by mutableStateOf<ServerApi?>(null); private set
@@ -20,12 +19,13 @@ class AppModel(application: Application): AndroidViewModel(application) {
  var busy by mutableStateOf(false); private set
  val connection get() = monitorConnection(snapshot?.monitor,stale)
  var restoring by mutableStateOf(true); private set
- var review by mutableStateOf<UpdateReview?>(null); private set
+ internal var review by mutableStateOf<UpdateReview?>(null); private set
  var message by mutableStateOf<String?>(null); private set
  var serverInput by mutableStateOf("")
  var usernameInput by mutableStateOf("")
  private var generation = 0L
  private var operationJob: Job? = null
+ private var reviewJob: Job? = null
  private val mutation = kotlinx.coroutines.sync.Mutex()
  private val updater = GithubUpdates()
  var updateStatus by mutableStateOf("Not checked"); private set
@@ -42,17 +42,26 @@ class AppModel(application: Application): AndroidViewModel(application) {
     serverInput = saved.server; usernameInput = saved.username
     try {
      val candidate = ServerApi(saved.server,saved.cookies)
-     val authenticated = candidate.me(); api = candidate; user = authenticated
+     install(candidate, candidate.me())
     } catch (e: Exception) { if (e is CancellationException) throw e; error = "Saved session could not be restored. Sign in again. ${e.message}"; if (e is ApiFailure && e.status == 401) withContext(Dispatchers.IO) { store.clear() } }
    }
    restoring = false
    if (api != null) refresh()
   }
  }
- private fun expire(expected: Long) {
-  if (expected != generation) return
-  generation++; api?.cancel(); api?.cookies?.clear(); api = null; user = null; snapshot = null; review = null; busy = false; stale = false
-  store.clear(); error = "Session expired. Sign in again."
+ private fun install(client: ServerApi, authenticated: User) {
+  api?.let { it.onUnauthorized = null; it.cancel() }
+  val expected = ++generation
+  dismissReview()
+  client.onUnauthorized = {
+   viewModelScope.launch(Dispatchers.Main) { expire(client, expected) }
+  }
+  api = client; user = authenticated
+ }
+ private fun expire(client: ServerApi, expected: Long) {
+  if (api !== client || expected != generation) return
+  generation++; operationJob?.cancel(); dismissReview(); client.onUnauthorized = null; client.cancel(); api = null; user = null; snapshot = null; busy = false; stale = false
+  store.clear(); message = null; error = "Session expired. Sign in again."
  }
  fun connect(password: String) {
   if (busy || restoring) return
@@ -65,7 +74,7 @@ class AppModel(application: Application): AndroidViewModel(application) {
     check(candidate.cookies.export().isNotEmpty()) { "Server did not return a session" }
     if (expected != generation) return@launch
     store.save(SavedSession(candidate.origin.toString(),authenticated.username,candidate.cookies.export()))
-    api?.cancel(); generation++; api = candidate; user = authenticated; snapshot = null; review = null; stale = false; busy = false
+    install(candidate, authenticated); snapshot = null; stale = false; busy = false; message = null
     refresh()
    } catch (e: Exception) { if (e is CancellationException) throw e; if (expected == generation) { busy = false; error = e.message ?: "Sign in failed" } }
   }
@@ -77,23 +86,56 @@ class AppModel(application: Application): AndroidViewModel(application) {
   operationJob = viewModelScope.launch {
    try {
     val result = coroutineScope { val projects = async { client.projects() }; val monitor = async { client.monitor() }; val operations = async { client.operations() }; val publishers = async { client.publishers() }; Snapshot(projects.await(),monitor.await(),operations.await(),publishers.await()) }
-    if (expected == generation) { snapshot = result; stale = false; review = null; store.save(SavedSession(client.origin.toString(),user!!.username,client.cookies.export())) }
-   } catch (e: Exception) { if (e is CancellationException) throw e; if (e is ApiFailure && e.status == 401) expire(expected) else if (expected == generation) { error = e.message ?: "Refresh failed"; stale = true; review = null } }
+    if (expected == generation) { snapshot = result; stale = false; store.save(SavedSession(client.origin.toString(),user!!.username,client.cookies.export())) }
+   } catch (e: Exception) { if (e is CancellationException) throw e; if (expected == generation && !(e is ApiFailure && e.status == 401)) { error = e.message ?: "Refresh failed"; stale = true } }
    finally { if (expected == generation) busy = false }
   }
  }
- fun expired(client: ServerApi) { if (api === client) expire(generation) }
- fun reviewUpdate(project: Project) { if (!busy && !stale && connection == "connected" && canReviewProject(project,snapshot?.operations.orEmpty())) review = UpdateReview(project,project.fingerprint()) }
- fun dismissReview() { review = null }
+
+ fun reviewUpdate(project: Project) {
+  val live = snapshot?.projects?.singleOrNull { it.name == project.name } ?: return
+  if (review == null && canReviewProject(live, snapshot?.operations.orEmpty())) fetchReview(ProjectUpdateOffer(project))
+ }
+ fun retryReview() {
+  val previous = review ?: return
+  if (previous.result?.state == ProjectReviewState.Unverifiable) fetchReview(previous.offer)
+ }
+ private fun fetchReview(offer: ProjectUpdateOffer) {
+  val client = api ?: return
+  if (busy || connection != "connected") return
+  val expected = generation
+  val pending = UpdateReview(offer)
+  review = pending
+  reviewJob = viewModelScope.launch {
+   try {
+    val result = client.reviewProjectUpdate(pending.offer)
+    if (expected == generation && api === client && review === pending) review = pending.copy(result = result)
+   } catch (failure: ApiFailure) {
+    if (failure.status != 401) throw failure // An installed client's observer handles revocation.
+   }
+  }
+ }
+ fun dismissReview() { review = null; reviewJob?.cancel(); reviewJob = null }
+ fun dismissMessage() { message = null }
  fun applyUpdate() {
-  val selected = review ?: return; review = null
+  val clientAtReview = api ?: return
+  val expected = generation
+  val selected = review?.result ?: return
+  if (selected.state != ProjectReviewState.Ready || busy || connection != "connected") return
+  dismissReview()
   mutate { client ->
-   val latest = client.projects().singleOrNull { it.name == selected.project.name }
+   val latest = client.projects().singleOrNull { it.name == selected.projectName }
    val operations = client.operations()
    require(monitorConnection(client.monitor(),false) == "connected") { "Monitoring is stale or disconnected. Refresh before updating." }
-   require(latest != null && canReviewProject(latest,operations) && latest.fingerprint() == selected.fingerprint) { "Project changed since review. Refresh and review again." }
-   val operation = client.update(latest.name)
-   if(api === client) message = "Accepted operation ${operation.id}. Inspect Activity for progress."
+   require(selected.matchesLiveProject(latest, operations)) { "Project changed since review. Refresh and review again." }
+   currentCoroutineContext().ensureActive()
+   if (expected != generation || api !== clientAtReview || client !== clientAtReview) return@mutate
+   try {
+    val operation = client.update(selected)
+    if (expected == generation) message = "Accepted operation ${operation.id}. Inspect Activity for progress."
+   } catch (failure: UnconfirmedProjectUpdate) {
+    if (expected == generation) message = failure.message // Keep the warning across background/Activity refreshes.
+   }
   }
  }
  fun checkImages() = mutate { it.request("/api/updates/check",true); message = "Image check completed" }
@@ -104,14 +146,15 @@ class AppModel(application: Application): AndroidViewModel(application) {
   operationJob = viewModelScope.launch {
    mutation.lock()
    try { if (expected != generation) return@launch; action(client); if (expected == generation) stale = true }
-   catch (e: Exception) { if (e is CancellationException) throw e; if (e is ApiFailure && e.status == 401) expire(expected) else if (expected == generation) { error = e.message; stale = true } }
+   catch (e: Exception) { if (e is CancellationException) throw e; if (e is ApiFailure && e.status == 401) return@launch; if (expected == generation) { error = e.message; stale = true } }
    finally { mutation.unlock(); if (expected == generation) busy = false }
    if (expected == generation && error == null) refresh()
   }
  }
  fun signOut() {
   val old = api
-  generation++; operationJob?.cancel(); old?.cancel(); api = null; user = null; snapshot = null; review = null; stale = false; busy = false; error = null; message = null
+  old?.onUnauthorized = null
+  generation++; operationJob?.cancel(); dismissReview(); old?.cancel(); api = null; user = null; snapshot = null; stale = false; busy = false; error = null; message = null
   store.clear()
   viewModelScope.launch { try { old?.request("/api/auth/logout",true) } catch (_: Exception) { /* Local session always removed, remote may expire naturally. */ } finally { old?.cookies?.clear() } }
  }

@@ -1,7 +1,10 @@
 package updates
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
@@ -10,8 +13,13 @@ import (
 	"services/internal/groups"
 )
 
+const maxBackgroundRegistryWorkers = 4
+const maxBackgroundRegistryQueue = 64
+
 const defaultPollInterval = 6 * time.Hour
 const defaultFailureRetryInterval = 15 * time.Minute
+
+var errCheckSuperseded = errors.New("registry check was superseded; retry to verify the current tag")
 
 type Registry interface {
 	ManifestDigest(context.Context, string) (string, error)
@@ -22,13 +30,13 @@ type ContainerSource interface {
 }
 
 type cachedResult struct {
-	publication       *groups.ImagePublication
-	publicationID     int64
-	digest            string
-	checkedAt         time.Time // Cache freshness, including notification receipts.
-	registryCheckedAt time.Time // Only successful registry observations.
-	retryAt           time.Time
-	failed            bool
+	publication   *groups.ImagePublication
+	publicationID int64
+	digest        string
+	checkedAt     time.Time // The last registry completion, never a receipt time.
+	generation    uint64
+	active        bool
+	token         []byte
 }
 
 type Checker struct {
@@ -39,7 +47,10 @@ type Checker struct {
 	retryInterval    time.Duration
 	mu               sync.Mutex
 	results          map[string]cachedResult
-	pending          map[string]struct{}
+	pending          map[backgroundKey]struct{}
+	queue            []backgroundCheck
+	workers          int
+	nextCheck        uint64
 }
 
 func NewChecker(registry Registry, interval time.Duration) *Checker {
@@ -61,7 +72,7 @@ func newChecker(registry Registry, interval, retryInterval time.Duration) *Check
 		interval:      interval,
 		retryInterval: retryInterval,
 		results:       make(map[string]cachedResult),
-		pending:       make(map[string]struct{}),
+		pending:       make(map[backgroundKey]struct{}),
 	}
 }
 
@@ -89,145 +100,216 @@ func (c *Checker) AcceptPublication(ctx context.Context, p groups.ImagePublicati
 	return c.publicationStore.accept(ctx, p)
 }
 
-// hydrateLocked reads just the relevant tag so another coordinator's committed
-// receipt is visible without a process-local invalidation channel. Publication IDs
-// also fence registry requests that started before a notification was accepted.
-func (c *Checker) hydrateLocked(ctx context.Context, ref imageReference) error {
-	if c.publicationStore == nil || ref.registry != "ghcr.io" {
-		return nil
+// AcceptVerifiedPublication accepts a receipt authorized by the verified provider
+// binding. Unmanaged calls should use AcceptPublication without this evidence.
+func (c *Checker) AcceptVerifiedPublication(ctx context.Context, p groups.ImagePublication, binding PublicationBinding) (string, error) {
+	return c.AcceptPublication(WithVerifiedPublicationBinding(ctx, binding), p)
+}
+
+type registryReader interface {
+	bindingQuerier
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func (c *Checker) readResultLocked(ctx context.Context, q registryReader, ref imageReference) (cachedResult, error) {
+	if q != nil {
+		return readRegistryCheck(ctx, q, ref)
 	}
-	record, err := c.publicationStore.current(ctx, ref.canonicalRepository(), ref.tag)
-	if err != nil {
-		return err
+	return c.results[ref.key()], nil
+}
+
+func configuredTag(container groups.Container) (imageReference, bool, error) {
+	if container.Project == "" || container.State != "running" || container.MonitorStatus == "missing" {
+		return imageReference{}, false, nil
 	}
-	result := c.results[ref.key()]
-	if record == nil {
-		// Retention may evict this tag in another coordinator. Do not let a
-		// process-local notification outlive its durable mapping or suppress
-		// ordinary registry discovery for a newly untracked tag.
-		if result.publicationID > 0 {
-			delete(c.results, ref.key())
+	ref, err := parseReference(container.Image)
+	return ref, err == nil, err
+}
+
+func (c *Checker) annotate(ctx context.Context, q registryReader, now time.Time, container *groups.Container, ref imageReference, supported bool, refErr error, result cachedResult, readErr error) bool {
+	container.UpdateAvailable = false
+	container.UpdateRelation = ""
+	container.UpdatePublication = nil
+	container.CurrentDigest = ""
+	container.ProposedDigest = ""
+	container.UpdateStatus = "unavailable"
+	container.UpdateError = ""
+	container.UpdateCheckedAt = ""
+	if refErr != nil {
+		container.UpdateStatus = "unsupported"
+		container.UpdateError = "Only public Docker Hub and GHCR tags can be checked; pinned digests do not move"
+	}
+	if !supported {
+		return false
+	}
+	container.CurrentDigest = localRepositoryDigest(ref, container.RepoDigests)
+	container.UpdateStatus = "checking"
+	if container.CurrentDigest == "" {
+		container.UpdateStatus = "unknown"
+		container.UpdateError = "The running image has no matching repository digest"
+	}
+	if readErr != nil {
+		log.Printf("update monitor could not read registry cache: %v", readErr)
+		container.UpdateStatus = "error"
+		container.UpdateError = "Registry check state is unavailable"
+		return false
+	}
+	if result.checkedAt.IsZero() {
+		return !result.active
+	}
+	if result.digest == "" {
+		container.UpdateStatus = "error"
+		container.UpdateError = "Registry check failed; authentication or registry availability may be required"
+		return now.Sub(result.checkedAt) >= c.retryInterval
+	}
+	container.UpdateCheckedAt = result.checkedAt.UTC().Format(time.RFC3339)
+	if now.Sub(result.checkedAt) >= c.interval {
+		return true
+	}
+	if container.CurrentDigest == "" {
+		return false
+	}
+	container.UpdateStatus = "current"
+	if result.publication != nil {
+		p := copyPublication(*result.publication)
+		container.UpdatePublication = &p
+	}
+	if hasLocalDigest(ref, container.RepoDigests, result.digest) {
+		container.CurrentDigest = result.digest
+		return false
+	}
+	container.ProposedDigest = result.digest
+	container.UpdateAvailable = true
+	container.UpdateStatus = "available"
+	container.UpdateRelation = "different"
+	if q != nil {
+		relation, err := versionRelation(ctx, q, ref, ghcrRepositoryDigests(ref, container.RepoDigests), result.digest)
+		if err != nil {
+			log.Printf("update monitor could not read publication history: %v", err)
+		} else if relation == "rollback" {
+			container.UpdateStatus = "rollback"
+			container.UpdateAvailable = false
+			container.UpdateRelation = ""
+		} else {
+			container.UpdateRelation = relation
 		}
-		return nil
 	}
-	if record.ID > result.publicationID {
-		p := copyPublication(record.Publication)
-		result = cachedResult{digest: p.Digest, checkedAt: record.ReceivedAt, publication: &p, publicationID: record.ID}
-	}
-	digest, observedAt, err := c.publicationStore.loadObservation(ctx, ref.canonicalRepository(), ref.tag, record.ID)
-	if err != nil {
-		return err
-	}
-	if result.publicationID == record.ID && observedAt.After(result.registryCheckedAt) {
-		result.digest = digest
-		result.checkedAt = observedAt
-		result.registryCheckedAt = observedAt
-		result.failed = false
-		result.retryAt = time.Time{}
-		result.publication = nil
-		if record.Publication.Digest == digest {
-			p := copyPublication(record.Publication)
-			result.publication = &p
-		}
-	}
-	c.results[ref.key()] = result
-	return nil
+	return false
 }
 
 // Apply attaches cached read-only update state and schedules stale registry checks.
-func (c *Checker) Apply(containers []groups.Container) {
-	var scheduled []imageReference
+func (c *Checker) Apply(containers []groups.Container) { c.apply(containers, true) }
+
+// ApplyCached attaches read-only update state without starting registry I/O.
+func (c *Checker) ApplyCached(containers []groups.Container) { c.apply(containers, false) }
+
+func (c *Checker) apply(containers []groups.Container, schedule bool) {
+	ctx := context.Background()
 	now := time.Now()
 	c.mu.Lock()
-	for index := range containers {
-		container := &containers[index]
-		container.UpdateAvailable = false
-		container.UpdatePublication = nil
-		container.CurrentDigest = ""
-		container.ProposedDigest = ""
-		container.UpdateStatus = "unavailable"
-		container.UpdateError = ""
-		container.UpdateCheckedAt = ""
-		if container.Project == "" || container.State != "running" || container.MonitorStatus == "missing" {
-			continue
-		}
-		ref, err := parseReference(container.Image)
-		if err != nil {
-			container.UpdateStatus = "unsupported"
-			container.UpdateError = "Only public Docker Hub and GHCR tags can be checked; pinned digests do not move"
-			continue
-		}
-		container.CurrentDigest = localRepositoryDigest(ref, container.RepoDigests)
-		key := ref.key()
-		if err := c.hydrateLocked(context.Background(), ref); err != nil {
-			log.Printf("update monitor could not read publication cache: %v", err)
-		}
-		result, checked := c.results[key]
-		container.UpdateStatus = "checking"
-		if checked && !result.registryCheckedAt.IsZero() {
-			container.UpdateCheckedAt = result.registryCheckedAt.UTC().Format(time.RFC3339)
-		}
-		if container.CurrentDigest == "" {
-			container.UpdateStatus = "unknown"
-			container.UpdateError = "The running image has no matching repository digest"
-		}
-		if checked && result.failed {
-			container.UpdateStatus = "error"
-			container.UpdateError = "Registry check failed; authentication or registry availability may be required"
-		}
-		if checked && !result.failed && result.digest != "" && container.CurrentDigest != "" {
-			container.UpdateStatus = "current"
-			if result.publication != nil && result.publication.Digest == result.digest {
-				p := copyPublication(*result.publication)
-				container.UpdatePublication = &p
-			}
-		}
-		if checked && !result.failed && result.digest != "" && container.CurrentDigest != "" {
-			container.UpdateAvailable = container.CurrentDigest != result.digest
-			if container.UpdateAvailable {
-				container.UpdateStatus = "available"
-				container.ProposedDigest = result.digest
-			}
-		}
-		due := !checked || (!result.retryAt.IsZero() && !now.Before(result.retryAt))
-		if checked && result.retryAt.IsZero() && result.digest != "" {
-			due = now.Sub(result.checkedAt) >= c.interval
-		}
-		if due && c.registry != nil {
-			if _, pending := c.pending[key]; !pending {
-				c.pending[key] = struct{}{}
-				scheduled = append(scheduled, ref)
-			}
+	defer c.mu.Unlock()
+	var q registryReader
+	var snapshotErr error
+	if c.publicationStore != nil {
+		var tx *sql.Tx
+		tx, snapshotErr = c.publicationStore.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if snapshotErr == nil {
+			defer tx.Rollback()
+			q = tx
 		}
 	}
-	c.mu.Unlock()
-	for _, ref := range scheduled {
-		go c.refresh(ref)
+	for index := range containers {
+		container := &containers[index]
+		ref, supported, refErr := configuredTag(*container)
+		var result cachedResult
+		readErr := snapshotErr
+		if supported && readErr == nil {
+			result, readErr = c.readResultLocked(ctx, q, ref)
+		}
+		if due := c.annotate(ctx, q, now, container, ref, supported, refErr, result, readErr); due && schedule {
+			c.enqueueLocked(ref, result.publicationID, now)
+		}
 	}
 }
 
-// CheckNow refreshes every distinct running Compose image before returning.
+// CheckNow reserves every distinct running Compose tag before the first lookup.
+// It annotates containers only after validating every outcome together against
+// one snapshot. The caller must consume this slice without a second cache read.
 func (c *Checker) CheckNow(ctx context.Context, containers []groups.Container) error {
+	refs := make([]imageReference, 0)
 	seen := make(map[string]struct{})
-	var firstErr error
 	for _, container := range containers {
-		if container.Project == "" || container.State != "running" || container.MonitorStatus == "missing" {
+		ref, supported, _ := configuredTag(container)
+		if !supported {
 			continue
 		}
-		ref, err := parseReference(container.Image)
-		if err != nil {
+		if _, ok := seen[ref.key()]; ok {
 			continue
 		}
-		key := ref.key()
-		if _, ok := seen[key]; ok {
-			continue
+		seen[ref.key()] = struct{}{}
+		refs = append(refs, ref)
+	}
+	reservations, err := c.reserve(ctx, refs, nil, nil, time.Time{})
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, check := range reservations {
+		// Do not spend an independent SQLite completion grace period on
+		// reservations whose I/O never started after this batch was canceled.
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		seen[key] = struct{}{}
-		if err := c.checkNow(ctx, key); err != nil && firstErr == nil {
+		if err := c.complete(ctx, check); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	return firstErr
+	if firstErr != nil {
+		return firstErr
+	}
+	return c.reviewSnapshot(ctx, containers, reservations)
+}
+
+func (c *Checker) reviewSnapshot(ctx context.Context, containers []groups.Container, checks []registryReservation) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	var q registryReader
+	if c.publicationStore != nil && len(checks) > 0 {
+		tx, err := c.publicationStore.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		q = tx
+	}
+	results := make(map[string]cachedResult, len(checks))
+	for _, check := range checks {
+		if check.store != c.publicationStore {
+			return errCheckSuperseded
+		}
+		result, err := c.readResultLocked(ctx, q, check.ref)
+		if err != nil {
+			return err
+		}
+		if result.digest == "" || result.checkedAt.IsZero() || result.publicationID != check.publicationID || result.generation != check.generation || !bytes.Equal(result.token, check.token) {
+			return errCheckSuperseded
+		}
+		results[check.ref.key()] = result
+	}
+	now := time.Now()
+	for _, result := range results {
+		if now.Sub(result.checkedAt) >= c.interval {
+			return errCheckSuperseded
+		}
+	}
+	for i := range containers {
+		ref, supported, err := configuredTag(containers[i])
+		c.annotate(ctx, q, now, &containers[i], ref, supported, err, results[ref.key()], nil)
+	}
+	return nil
 }
 
 func (c *Checker) Run(ctx context.Context, source ContainerSource, onPoll func(context.Context, []groups.Container)) {
@@ -255,70 +337,115 @@ func (c *Checker) Run(ctx context.Context, source ContainerSource, onPoll func(c
 	}
 }
 
-func (c *Checker) refresh(ref imageReference) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	err := c.checkNow(ctx, ref.key())
-	if err != nil {
-		log.Printf("update monitor could not check %s: %v", ref.key(), err)
-	}
-	c.mu.Lock()
-	delete(c.pending, ref.key())
-	c.mu.Unlock()
-}
-
 func (c *Checker) checkNow(ctx context.Context, image string) error {
 	ref, err := parseReference(image)
 	if err != nil {
 		return err
 	}
-	if c.registry == nil {
-		return nil
-	}
-	c.mu.Lock()
-	if err := c.hydrateLocked(ctx, ref); err != nil {
-		c.mu.Unlock()
+	checks, err := c.reserve(ctx, []imageReference{ref}, nil, nil, time.Time{})
+	if err != nil {
 		return err
 	}
-	publicationID := c.results[ref.key()].publicationID
-	c.mu.Unlock()
-	digest, err := c.registry.ManifestDigest(ctx, ref.key())
+	return c.complete(ctx, checks[0])
+}
+
+type registryReservation struct {
+	ref           imageReference
+	store         *PublicationStore
+	token         []byte
+	publicationID int64
+	generation    uint64
+}
+
+func (c *Checker) reserve(ctx context.Context, refs []imageReference, expected *int64, expectedStore *PublicationStore, scheduledAt time.Time) ([]registryReservation, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if c.registry == nil {
+		return nil, errors.New("registry checker is unavailable")
+	}
+	if len(refs) > maxRegistryChecks {
+		return nil, errors.New("too many tags for a single registry review")
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if readErr := c.hydrateLocked(ctx, ref); readErr != nil {
-		return readErr
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	result := c.results[ref.key()]
-	// A receipt accepted during registry I/O wins. A later explicit check starts
-	// with that receipt's ID and is allowed to reconcile the registry normally.
-	if result.publicationID != publicationID {
-		return err
+	store := c.publicationStore
+	if expected != nil && store != expectedStore {
+		return nil, errCheckSuperseded
 	}
-	if err != nil || digest == "" {
-		result.failed = true
-		if err == nil {
-			err = fmt.Errorf("registry returned an empty digest")
+	checks := make([]registryReservation, 0, len(refs))
+	if store != nil {
+		tx, err := store.beginRegistryWrite(ctx)
+		if err != nil {
+			return nil, err
 		}
-		result.retryAt = time.Now().Add(c.retryInterval)
-	} else {
-		checkedAt := time.Now()
-		if publicationID > 0 && c.publicationStore != nil {
-			if _, writeErr := c.publicationStore.observe(ctx, ref.canonicalRepository(), ref.tag, publicationID, digest, checkedAt); writeErr != nil {
-				return writeErr
+		defer tx.Rollback()
+		for _, ref := range refs {
+			token, receipt, err := reserveRegistryCheck(ctx, tx, ref, expected, scheduledAt)
+			if err != nil {
+				return nil, err
 			}
-			// A different coordinator may have advanced the tag between our
-			// preceding read and the conditional write. Re-read its winning state.
-			return c.hydrateLocked(ctx, ref)
+			checks = append(checks, registryReservation{ref: ref, store: store, token: token, publicationID: receipt})
 		}
-		result.failed = false
-		result.digest = digest
-		result.checkedAt = checkedAt
-		result.registryCheckedAt = checkedAt
-		result.retryAt = time.Time{}
-		if result.publication != nil && result.publication.Digest != digest {
-			result.publication = nil
+		if err := trimRegistryChecks(ctx, tx); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+	} else {
+		for _, ref := range refs {
+			result := c.results[ref.key()]
+			if expected != nil && (result.active || result.checkedAt.After(scheduledAt)) {
+				return nil, errCheckSuperseded
+			}
+			c.nextCheck++
+			c.results[ref.key()] = cachedResult{generation: c.nextCheck, active: true}
+			checks = append(checks, registryReservation{ref: ref, generation: c.nextCheck})
 		}
 	}
-	c.results[ref.key()] = result
+	return checks, nil
+}
+
+func (c *Checker) complete(ctx context.Context, check registryReservation) error {
+	var digest string
+	err := ctx.Err()
+	if err == nil {
+		digest, err = c.registry.ManifestDigest(ctx, check.ref.key())
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil && digest == "" {
+		err = errors.New("registry returned an empty digest")
+	}
+	if err != nil {
+		digest = ""
+	}
+	completedAt := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.publicationStore != check.store {
+		return errCheckSuperseded
+	}
+	if check.store != nil {
+		// Persist failures even when the lookup exhausted its request context.
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		committed, writeErr := check.store.finishRegistryCheck(persistCtx, check.ref, check.token, check.publicationID, digest, completedAt)
+		if writeErr != nil {
+			return writeErr
+		}
+		if !committed {
+			return errCheckSuperseded
+		}
+	} else if c.results[check.ref.key()].generation == check.generation {
+		c.results[check.ref.key()] = cachedResult{generation: check.generation, digest: digest, checkedAt: completedAt}
+	} else {
+		return errCheckSuperseded
+	}
 	return err
 }

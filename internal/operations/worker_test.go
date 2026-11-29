@@ -46,7 +46,7 @@ func TestWorkerFreshPreflightDurableFailureAndNoReplay(t *testing.T) {
 	source := &fixtureSource{members: []groups.Container{{ID: "x", Project: "alpha", Service: "web", State: "running"}, {ID: "unrelated", Project: "private", Image: "private/image", State: "running"}}}
 	check := &fixtureChecker{}
 	up := &fixtureUpdater{}
-	w := Executor{Store: s, Source: source, Checker: check, Updater: up, Engine: NewEngine("", nil), Project: "services"}
+	w := Executor{Store: s, Source: source, Checker: check, Updater: up, Engine: NewEngine("", nil), Project: "services", allowUnreviewed: true}
 	if err := w.Execute(context.Background(), o.ID); err == nil {
 		t.Fatal("expected durable failure")
 	}

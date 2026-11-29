@@ -75,28 +75,244 @@ public sealed class ProtocolTests
         await serving;
     }
     [Fact]
-    public async Task Project_submission_encodes_name_and_returns_real_operation_without_retry()
+    public async Task Project_submission_sends_only_exact_verified_targets_and_returns_real_operation()
     {
         using var server=new Loopback();
-        var serving=server.Serve(1,async c=>{
+        var serving=server.Serve(2,async c=>{
             Assert.Equal("POST",c.Request.HttpMethod);
             Assert.Equal(server.Origin,c.Request.Headers["Origin"]);
-            Assert.Contains("a%20%26%20b",c.Request.RawUrl);
-            await server.Json(c,"{\"id\":\"op-1\",\"project\":\"a & b\",\"state\":\"queued\",\"messages\":[]}");
+            Assert.Equal("token",c.Request.Cookies["services_session"]?.Value);
+            if(c.Request.RawUrl=="/api/projects/a%20%26%20b/update-review") {
+                Assert.Null(c.Request.Headers["Idempotency-Key"]);
+                await server.Json(c,ReviewResponse);
+                return;
+            }
+            Assert.Equal("/api/projects/a%20%26%20b/update",c.Request.RawUrl);
+            Assert.True(Guid.TryParseExact(c.Request.Headers["Idempotency-Key"],"N",out _));
+            Assert.StartsWith("application/json",c.Request.ContentType);
+            using var body=await JsonDocument.ParseAsync(c.Request.InputStream);
+            Assert.Equal("targets",Assert.Single(body.RootElement.EnumerateObject()).Name);
+            var target=Assert.Single(body.RootElement.GetProperty("targets").EnumerateArray());
+            Assert.Equal(3,target.EnumerateObject().Count());
+            Assert.Equal("web",target.GetProperty("service").GetString());
+            Assert.Equal("ghcr.io/acme/web:latest",target.GetProperty("reference").GetString());
+            Assert.Equal(Proposed,target.GetProperty("digest").GetString());
+            await server.Json(c,UpdateReceipt(body.RootElement.GetProperty("targets")));
         });
-        using var client=new ServicesClient(server.Origin);
-        Assert.Equal("op-1",(await client.UpdateProjectAsync("a & b",default)).Id);
+        using var client=new ServicesClient(server.Origin,"token");
+        var review=await client.ReviewProjectUpdateAsync(ObservedProject,default);
+        Assert.Equal("web",Assert.Single(review.Targets).Service);
+        using var anotherClient=new ServicesClient(server.Origin,"another-token");
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>anotherClient.UpdateProjectAsync(review,default));
+        Assert.Equal("op-1",(await client.UpdateProjectAsync(review,default)).Id);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>client.UpdateProjectAsync(review,default));
         await serving;
     }
+    const string Proposed="sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const string Current="sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const string Reference="ghcr.io/acme/web:latest";
+    static Project ObservedProject=>new(){Name="a & b",UpdateAvailable=true,Containers=[
+        new(){Id="cached",Project="a & b",Service="web",Image=Reference,State="running",UpdateAvailable=true,UpdateStatus="available"}
+    ]};
+    static readonly string ReviewResponse=$$$"""
+        {"project":{"name":"a & b","updateAvailable":true,"containers":[
+          {"id":"a","project":"a & b","service":"web","image":"ghcr.io/acme/web:latest","state":"running","updateAvailable":true,"updateStatus":"available","currentDigest":"{{{Current}}}","proposedDigest":"{{{Proposed}}}"},
+          {"id":"b","project":"a & b","service":"web","image":"ghcr.io/acme/web:latest","state":"running","updateAvailable":true,"updateStatus":"available","currentDigest":"{{{Current}}}","proposedDigest":"{{{Proposed}}}"},
+          {"id":"c","project":"a & b","service":"db","image":"postgres:16","state":"running","updateStatus":"current","currentDigest":"{{{Current}}}"}
+        ]}}
+        """;
+
+    [Theory]
+    [InlineData(404)][InlineData(502)]
+    public async Task Unavailable_or_legacy_review_fails_closed(int status)
+    {
+        using var server=new Loopback();
+        var serving=server.Serve(1,c=>{
+            Assert.EndsWith("/update-review",c.Request.RawUrl);
+            c.Response.StatusCode=status;c.Response.Close();return Task.CompletedTask;
+        });
+        using var client=new ServicesClient(server.Origin,"token");
+        Assert.Equal(status,(await Assert.ThrowsAsync<ApiException>(()=>client.ReviewProjectUpdateAsync(ObservedProject,default))).Status);
+        await serving;
+    }
+
+    [Theory]
+    [InlineData("web",Reference,"running","current",ProjectReviewState.AlreadyCurrent)]
+    [InlineData("db",Reference,"running","current",ProjectReviewState.UnableToVerify)]
+    [InlineData("web","ghcr.io/acme/web:different","running","current",ProjectReviewState.UnableToVerify)]
+    [InlineData("web",Reference,"exited","current",ProjectReviewState.UnableToVerify)]
+    [InlineData("web",Reference,"running","unknown",ProjectReviewState.UnableToVerify)]
+    public async Task Review_without_targets_requires_the_original_service_reference_to_be_current(
+        string service,string reference,string state,string status,ProjectReviewState expected)
+    {
+        using var server=new Loopback();
+        var serving=server.Serve(1,c=>server.Json(c,$$$"""
+            {"project":{"name":"a & b","containers":[{"id":"new-id","project":"a & b","service":"{{{service}}}","image":"{{{reference}}}","state":"{{{state}}}","updateStatus":"{{{status}}}","currentDigest":"{{{Current}}}"}]}}
+            """));
+        using var client=new ServicesClient(server.Origin,"token");
+        var review=await client.ReviewProjectUpdateAsync(ObservedProject,default);
+        Assert.Equal(expected,review.State);
+        Assert.Empty(review.Targets);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>client.UpdateProjectAsync(review,default));
+        await serving;
+    }
+
+    [Theory]
+    [InlineData("current",Proposed,Reference,"running",false,null,true)]
+    [InlineData("current",Current,Reference,"running",false,null,false)]
+    [InlineData("unknown",Proposed,Reference,"running",false,null,false)]
+    [InlineData("current",Proposed,"nginx:different","running",false,null,false)]
+    [InlineData("current",Proposed,Reference,"running",true,null,false)]
+    [InlineData("current",Proposed,Reference,"running",false,"missing",false)]
+    [InlineData("unknown",Current,Reference,"exited",false,null,true)]
+    public async Task Every_running_target_replica_must_be_eligible_and_verified_for_the_exact_target(
+        string status,string digest,string reference,string state,bool oneShot,string? monitorStatus,bool allowed)
+    {
+        using var server=new Loopback();
+        var offered=ObservedProject.Containers[0] with { CurrentDigest=Current,ProposedDigest=Proposed };
+        var replica=offered with { Id="replica",UpdateAvailable=false,UpdateStatus=status,CurrentDigest=digest,
+            ProposedDigest=null,Image=reference,State=state,OneShot=oneShot,MonitorStatus=monitorStatus };
+        var response=JsonSerializer.Serialize(new{Project=ObservedProject with {Containers=[offered,replica]}},JsonSerializerOptions.Web);
+        var serving=server.Serve(1,c=>server.Json(c,response));
+        using var client=new ServicesClient(server.Origin,"token");
+        var review=await client.ReviewProjectUpdateAsync(ObservedProject,default);
+        Assert.Equal(allowed?ProjectReviewState.Available:ProjectReviewState.UnableToVerify,review.State);
+        if(allowed)Assert.Equal(new ProjectUpdateTarget("web",Reference,Proposed),Assert.Single(review.Targets));
+        else
+        {
+            Assert.Empty(review.Targets);
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>client.UpdateProjectAsync(review,default));
+        }
+        await serving;
+    }
+
+    [Theory]
+    [InlineData("exited",false,null)]
+    [InlineData("running",true,null)]
+    [InlineData("running",false,"missing")]
+    public async Task An_ineligible_offer_cannot_create_a_review(string state,bool oneShot,string? monitorStatus)
+    {
+        using var server=new Loopback();
+        var offered=ObservedProject.Containers[0] with { CurrentDigest=Current,ProposedDigest=Proposed,
+            State=state,OneShot=oneShot,MonitorStatus=monitorStatus };
+        var response=JsonSerializer.Serialize(new{Project=ObservedProject with {Containers=[offered]}},JsonSerializerOptions.Web);
+        var serving=server.Serve(1,c=>server.Json(c,response));
+        using var client=new ServicesClient(server.Origin,"token");
+        var review=await client.ReviewProjectUpdateAsync(ObservedProject,default);
+        Assert.Equal(ProjectReviewState.UnableToVerify,review.State);
+        Assert.Empty(review.Targets);
+        await serving;
+    }
+
+    [Fact]
+    public async Task Rollback_is_reported_but_cannot_be_submitted()
+    {
+        using var server=new Loopback();
+        var rollbackOnly=ReviewResponse.Replace("\"updateAvailable\":true,","")
+            .Replace("\"available\"","\"rollback\"");
+        var serving=server.Serve(1,c=>server.Json(c,rollbackOnly));
+        using var client=new ServicesClient(server.Origin,"token");
+        var review=await client.ReviewProjectUpdateAsync(ObservedProject,default);
+        Assert.Equal(new[]{"web"},review.RollbackServices);
+        Assert.Empty(review.Targets);
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>client.UpdateProjectAsync(review,default));
+        await serving;
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("{\"id\":\"op-1\",\"project\":\"a & b\",\"action\":\"update\",\"state\":\"queued\"}")]
+    [InlineData("{\"id\":\"op-1\",\"project\":\"a & b\",\"action\":\"reviewed update project\",\"state\":\"queued\"}")]
+    [InlineData("{\"id\":\"op-1\",\"project\":\"a & b\",\"state\":\"queued\"}")]
+    public async Task Invalid_mutation_acknowledgement_is_uncertain_and_consumes_review(string acknowledgement)
+    {
+        using var server=new Loopback();
+        int requests=0;
+        var serving=server.Serve(2,c=>server.Json(c,++requests==1?ReviewResponse:acknowledgement));
+        using var client=new ServicesClient(server.Origin,"token");
+        var review=await client.ReviewProjectUpdateAsync(ObservedProject,default);
+        await Assert.ThrowsAsync<MutationUncertainException>(()=>client.UpdateProjectAsync(review,default));
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>client.UpdateProjectAsync(review,default));
+        await serving;
+    }
+    static string UpdateReceipt(object? targets)=>JsonSerializer.Serialize(
+        new{id="op-1",project="a & b",action="update project",state="queued",updateTargets=targets},JsonSerializerOptions.Web);
+
+    [Theory]
+    [InlineData("reordered")]
+    [InlineData("missing array")]
+    [InlineData("null array")]
+    [InlineData("empty array")]
+    [InlineData("missing tuple")]
+    [InlineData("null tuple")]
+    [InlineData("extra tuple")]
+    [InlineData("duplicate tuple")]
+    [InlineData("wrong service")]
+    [InlineData("wrong reference")]
+    [InlineData("wrong digest")]
+    [InlineData("missing digest")]
+    public async Task Mutation_acknowledgement_requires_exact_approved_tuple_set(string variant)
+    {
+        using var server=new Loopback();
+        var web=new ProjectUpdateTarget("web",Reference,Proposed);
+        var db=new ProjectUpdateTarget("db","postgres:16",Proposed);
+        var offered=ObservedProject.Containers[0] with {CurrentDigest=Current,ProposedDigest=Proposed};
+        var response=JsonSerializer.Serialize(new{Project=ObservedProject with {Containers=[offered,
+            offered with {Id="db",Service=db.Service,Image=db.Reference}]}},JsonSerializerOptions.Web);
+        object? targets=variant switch {
+            "reordered"=>new[]{db,web},
+            "missing array" or "null array"=>null,
+            "empty array"=>Array.Empty<ProjectUpdateTarget>(),
+            "missing tuple"=>new[]{web},
+            "null tuple"=>(object)new ProjectUpdateTarget?[]{web,null},
+            "extra tuple"=>new[]{web,db,db with {Service="sidecar"}},
+            "duplicate tuple"=>new[]{web,web},
+            "wrong service"=>new[]{web,db with {Service="DB"}},
+            "wrong reference"=>new[]{web,db with {Reference="postgres:17"}},
+            "wrong digest"=>new[]{web,db with {Digest=Current}},
+            "missing digest"=>new object[]{web,new{db.Service,db.Reference}},
+            _=>throw new ArgumentOutOfRangeException(nameof(variant))
+        };
+        var acknowledgement=UpdateReceipt(targets);
+        if(variant=="missing array")acknowledgement=acknowledgement.Replace(",\"updateTargets\":null","");
+        var serving=server.Serve(2,c=>c.Request.Url!.AbsolutePath.EndsWith("/update-review")
+            ?server.Json(c,response):server.Json(c,acknowledgement));
+        using var client=new ServicesClient(server.Origin,"token");
+        var review=await client.ReviewProjectUpdateAsync(ObservedProject,default);
+        Assert.Equal(new[]{web,db},review.Targets);
+        if(variant=="reordered")Assert.Equal("op-1",(await client.UpdateProjectAsync(review,default)).Id);
+        else await Assert.ThrowsAsync<MutationUncertainException>(()=>client.UpdateProjectAsync(review,default));
+        await serving;
+        await Assert.ThrowsAsync<InvalidOperationException>(()=>client.UpdateProjectAsync(review,default));
+    }
+
+    [Fact]
+    public async Task Activity_can_read_older_operations_without_update_targets()
+    {
+        using var server=new Loopback();
+        var serving=server.Serve(1,c=>server.Json(c,"""
+            {"operations":[{"id":"legacy","project":"a & b","action":"update project","state":"complete"}]}
+            """));
+        using var client=new ServicesClient(server.Origin,"token");
+        var operation=Assert.Single(await client.OperationsAsync(default));
+        Assert.Equal("legacy",operation.Id);
+        Assert.Empty(operation.UpdateTargets);
+        await serving;
+    }
+
     [Fact]
     public async Task Revoked_client_rejects_further_mutations_locally()
     {
         using var server=new Loopback();
-        var serving=server.Serve(1,c=>{c.Response.StatusCode=401;c.Response.Close();return Task.CompletedTask;});
+        var serving=server.Serve(2,c=>{
+            if(c.Request.Url!.AbsolutePath.EndsWith("/update-review"))return server.Json(c,ReviewResponse);
+            c.Response.StatusCode=401;c.Response.Close();return Task.CompletedTask;
+        });
         using var client=new ServicesClient(server.Origin,"token");
+        var review=await client.ReviewProjectUpdateAsync(ObservedProject,default);
         await Assert.ThrowsAsync<SessionExpiredException>(()=>client.MeAsync(default));
         using var cancelled=new CancellationTokenSource();cancelled.Cancel();
-        await Assert.ThrowsAsync<SessionExpiredException>(()=>client.UpdateProjectAsync("site",cancelled.Token));
+        await Assert.ThrowsAsync<SessionExpiredException>(()=>client.UpdateProjectAsync(review,cancelled.Token));
         await serving;
     }
     internal sealed class Loopback : IDisposable

@@ -51,6 +51,7 @@ type Container struct {
 	RegistryTags        *RegistryTags     `json:"registryTags,omitempty"`
 	UpdatePublication   *ImagePublication `json:"updatePublication,omitempty"`
 	UpdateStatus        string            `json:"updateStatus,omitempty"`
+	UpdateRelation      string            `json:"updateRelation,omitempty"`
 	UpdateError         string            `json:"updateError,omitempty"`
 	UpdateCheckedAt     string            `json:"updateCheckedAt,omitempty"`
 	RestartCount        int               `json:"restartCount"`

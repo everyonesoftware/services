@@ -22,7 +22,8 @@ Vite proxies `/api` to the Services backend at `http://localhost:8080`. To use a
 - `GET /api/operations` every 2 seconds: shared Compose queue, execution status, and retained command output.
 - `GET /api/projects` every 30 seconds: grouped containers, health diagnostics, available image updates.
 - `POST /api/updates/check`: checks images, then refreshes groups. A 204 response is valid.
-- `POST /api/projects/{name}/update`: one confirmed group operation, with streamed NDJSON progress. Success requires an explicit `complete` event; errors, malformed events, or premature EOF are not success.
+- `POST /api/projects/{name}/update-review`: refreshes the project's configured tags without creating an operation. An unverifiable target is not offered.
+- `POST /api/projects/{name}/update`: queues only the approved service/reference/digest targets. The JSON receipt confirms acceptance, not completion; Docker Activity reports the terminal result.
 
 Failed reads preserve the last snapshot and visibly mark it stale or disconnected. Unconfigured health checks are unverified, not healthy. Group reviews deduplicate services while showing all affected replica digests. Standalone containers and services without Compose labels cannot be updated from this UI; the backend additionally validates current Compose configuration.
 

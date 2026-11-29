@@ -45,6 +45,9 @@ func (s *Server) durableOperations(w http.ResponseWriter) {
 		http.Error(w, "Cannot read durable operations", 503)
 		return
 	}
+	for i := range ops {
+		ops[i].Action = ops[i].PublicAction()
+	}
 	writeOperationJSON(w, 200, map[string]any{"operations": ops})
 }
 func (s *Server) durableOperation(w http.ResponseWriter, r *http.Request) {
@@ -61,6 +64,7 @@ func (s *Server) durableOperation(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Cannot read operation", status)
 		return
 	}
+	o.Action = o.PublicAction()
 	writeOperationJSON(w, 200, o)
 }
 func (s *Server) durableContainerAction(w http.ResponseWriter, r *http.Request, action string) {
@@ -98,7 +102,17 @@ func (s *Server) submitDurable(w http.ResponseWriter, r *http.Request, project, 
 		http.Error(w, "Invalid Idempotency-Key", 400)
 		return
 	}
-	o, err := s.durable.Submit(project, action, target, key)
+	var o operations.Operation
+	var err error
+	if action == "update" || action == "update project" {
+		targets, ok := readUpdateTargets(w, r)
+		if !ok {
+			return
+		}
+		o, err = s.durable.SubmitReviewedUpdate(project, action, target, key, targets)
+	} else {
+		o, err = s.durable.Submit(project, action, target, key)
+	}
 	if err != nil {
 		status := 503
 		if errors.Is(err, operations.ErrFull) {
@@ -118,6 +132,7 @@ func (s *Server) submitDurable(w http.ResponseWriter, r *http.Request, project, 
 		o.SelfUpdate = true
 	}
 	if !stream {
+		o.Action = o.PublicAction()
 		writeOperationJSON(w, 202, o)
 		return
 	}

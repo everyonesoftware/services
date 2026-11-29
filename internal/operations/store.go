@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,6 +35,7 @@ type ImageChange struct {
 }
 
 type Operation struct {
+	UpdateTargets  []UpdateTarget            `json:"updateTargets,omitempty"`
 	ImageChange    *ImageChange              `json:"imageChange,omitempty"`
 	Plan           *composeupdate.UpdatePlan `json:"plan,omitempty"`
 	ExpectedImages map[string]string         `json:"expectedImages,omitempty"`
@@ -146,18 +148,18 @@ func save(tx *sql.Tx, o Operation) error {
 	return err
 }
 func (s *Store) Submit(project, action, target, key string) (Operation, error) {
-	return s.submit(project, action, target, key, nil)
+	return s.submit(project, action, target, key, nil, nil)
 }
 
 func (s *Store) SubmitImageChange(project, target, key string, intent ImageChange) (Operation, error) {
-	return s.submit(project, ChangeImageAction, target, key, &intent)
+	return s.submit(project, ChangeImageAction, target, key, &intent, nil)
 }
 
 func sameImageChange(a, b *ImageChange) bool {
 	return a == b || (a != nil && b != nil && *a == *b)
 }
 
-func (s *Store) submit(project, action, target, key string, intent *ImageChange) (Operation, error) {
+func (s *Store) submit(project, action, target, key string, intent *ImageChange, targets []UpdateTarget) (Operation, error) {
 	var out Operation
 	err := s.transaction(func(tx *sql.Tx) error {
 		if key != "" {
@@ -176,7 +178,7 @@ func (s *Store) submit(project, action, target, key string, intent *ImageChange)
 				if e != nil {
 					return e
 				}
-				if out.Project != project || out.Action != action || out.Target != target || !sameImageChange(out.ImageChange, intent) {
+				if out.Project != project || out.Action != action || out.Target != target || !sameImageChange(out.ImageChange, intent) || !slices.Equal(out.UpdateTargets, targets) {
 					return ErrConflict
 				}
 				return nil
@@ -189,7 +191,7 @@ func (s *Store) submit(project, action, target, key string, intent *ImageChange)
 		err := tx.QueryRow(`SELECT body FROM operations WHERE project=? AND action=? AND target=? AND state IN ('queued','running') ORDER BY seq LIMIT 1`, project, action, target).Scan(&body)
 		if err == nil {
 			out, err = decode(body)
-			if err == nil && !sameImageChange(out.ImageChange, intent) {
+			if err == nil && (!sameImageChange(out.ImageChange, intent) || !slices.Equal(out.UpdateTargets, targets)) {
 				return ErrConflict
 			}
 			if err == nil && key != "" {
@@ -213,6 +215,7 @@ func (s *Store) submit(project, action, target, key string, intent *ImageChange)
 		}
 		out = Operation{ID: "compose-" + hex.EncodeToString(bytes), Project: project, Action: action, Target: target, State: "queued", Phase: "preparing", QueuedAt: now(), Messages: []string{}}
 		out.ImageChange = intent
+		out.UpdateTargets = targets
 		out.Worker = "services-worker-" + strings.TrimPrefix(out.ID, "compose-")
 		b, _ := json.Marshal(out)
 		var k any

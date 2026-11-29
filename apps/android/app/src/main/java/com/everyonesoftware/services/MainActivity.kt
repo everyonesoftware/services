@@ -46,11 +46,11 @@ class MainActivity: ComponentActivity() {
   val client = model.api
   LaunchedEffect(client) { projectName=null; containerId=null; publisherId=null; if (client != null) route="Monitor" }
   LaunchedEffect(client) { if (client != null) while (true) { delay(15_000); model.refresh() } }
-  BackHandler(projectName != null || publisherId != null) { if (containerId != null) containerId=null else { projectName=null; publisherId=null } }
+  BackHandler(projectName != null || publisherId != null) { model.dismissReview(); if (containerId != null) containerId=null else { projectName=null; publisherId=null } }
   Scaffold(containerColor=Background, bottomBar = {
    NavigationBar(containerColor=Color(0xffedf2e9)) {
     listOf("Monitor" to Icons.Outlined.Dashboard,"Activity" to Icons.Outlined.History,"Publishers" to Icons.Outlined.CloudUpload,"Settings" to Icons.Outlined.Settings).forEach { (name,icon) ->
-     NavigationBarItem(selected=route==name,onClick={route=name;projectName=null;containerId=null;publisherId=null},icon={Icon(icon,contentDescription=null)},label={Text(name,maxLines=1,fontSize=12.sp)})
+     NavigationBarItem(selected=route==name,onClick={model.dismissReview();route=name;projectName=null;containerId=null;publisherId=null},icon={Icon(icon,contentDescription=null)},label={Text(name,maxLines=1,fontSize=12.sp)})
     }
    }
   }) { padding ->
@@ -61,7 +61,12 @@ class MainActivity: ComponentActivity() {
     }
     if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     model.error?.let { Notice(it,true) }
-    model.message?.let { Notice(it) }
+    model.message?.let { message ->
+     Row(Modifier.fillMaxWidth().background(Color(0xffe9efe5)), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+      Text(message, Modifier.weight(1f).padding(14.dp), style=MaterialTheme.typography.bodyMedium)
+      IconButton(onClick=model::dismissMessage) { Icon(Icons.Outlined.Close,contentDescription="Dismiss notification") }
+     }
+    }
     when (route) {
      "Settings" -> SettingsScreen(model)
      else -> if (client == null) {
@@ -79,15 +84,43 @@ class MainActivity: ComponentActivity() {
    }
   }
   model.review?.let { review ->
+   val result = review.result
+   val ready = result?.state == ProjectReviewState.Ready
    AlertDialog(onDismissRequest=model::dismissReview,title={Text("Review project update")},text={
     Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-     Text(review.project.name,style=MaterialTheme.typography.titleLarge)
-     Text("Updating recreates the affected containers through Docker Compose. Review all proposed image changes before submitting.")
-     review.project.containers.filter { it.updateAvailable }.forEach { c ->
-      Text(c.name,fontWeight=FontWeight.Bold); Text("Current: ${c.currentDigest.ifBlank { "Unavailable" }}",fontFamily=FontFamily.Monospace); Text("Proposed: ${c.proposedDigest.ifBlank { "Unavailable" }}",fontFamily=FontFamily.Monospace)
+     Text(review.offer.projectName,style=MaterialTheme.typography.titleLarge)
+     when (result?.state) {
+      null -> Text("Checking registry images…")
+      ProjectReviewState.Unverifiable -> {
+       Text("Cannot verify an update.",fontWeight=FontWeight.Bold)
+       Text(result.failure ?: "The registry check did not return complete, matching image information.")
+      }
+      ProjectReviewState.AlreadyCurrent -> Text("The project is already current. There is no registry image change to apply.")
+      ProjectReviewState.Stale -> {
+       Text("This update offer is stale. Refresh and review again.")
+       result.failure?.let { Text(it) }
+      }
+      ProjectReviewState.Rollback -> Text("No verified image change is offered for this project.")
+      ProjectReviewState.Blocked -> Text("A project operation is active. Check Activity and review again when it finishes.")
+      ProjectReviewState.Ready -> {
+       Text("Different registry images are available. Updating recreates affected containers and may cause downtime. Running network-sharing dependents may also be recreated; intentionally stopped services stay stopped.")
+       Text("The server checks the exact reviewed digests before applying the change. Follow progress in Activity.")
+       result.targets.forEach { target ->
+        Text(target.service,fontWeight=FontWeight.Bold)
+        Text(target.reference,fontFamily=FontFamily.Monospace)
+        result.project!!.containers.filter { it.service == target.service && it.updateAvailable }.map { it.currentDigest }.distinct().forEach { digest ->
+         Text("Current: $digest",fontFamily=FontFamily.Monospace)
+        }
+        Text("Proposed: ${target.digest}",fontFamily=FontFamily.Monospace)
+       }
+      }
      }
+     if (!result?.rollbackServices.isNullOrEmpty()) Text("Registry rollback detected for ${result!!.rollbackServices.joinToString()}. The older image is not offered as an update.")
     }
-   },confirmButton={Button(onClick=model::applyUpdate,enabled=!model.busy && model.connection == "connected"){Text("Approve project update")}},dismissButton={TextButton(onClick=model::dismissReview){Text("Cancel")}})
+   },confirmButton={
+    if (ready) Button(onClick=model::applyUpdate,enabled=!model.busy && model.connection == "connected") { Text("Approve project update") }
+    else if (result?.state == ProjectReviewState.Unverifiable) TextButton(onClick=model::retryReview,enabled=!model.busy && model.connection == "connected") { Text("Retry check") }
+   },dismissButton={TextButton(onClick=model::dismissReview){Text(if (ready || result == null) "Cancel" else "Close")}})
   }
  }
 }
@@ -101,7 +134,7 @@ class MainActivity: ComponentActivity() {
  var query by rememberSaveable { mutableStateOf("") }; var filter by rememberSaveable { mutableStateOf("All") }
  val snapshot = model.snapshot
  val projects = snapshot?.projects.orEmpty().filter { p -> (p.name.contains(query,true)||p.containers.any { it.name.contains(query,true) }) && when(filter){"Updates"->p.updateAvailable;"Attention"->projectNeedsAttention(p) || snapshot?.monitor?.incidents?.any { it.project==p.name }==true;else->true} }
- LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=24.dp)) {
+ LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp).testTag("monitor-project-list"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=24.dp)) {
   item { Text("Monitor",style=MaterialTheme.typography.headlineLarge); Text("Container health and image updates",Modifier.padding(top=6.dp),color=Color(0xff647468)) }
   item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { OutlinedButton(onClick=model::refresh,enabled=!model.busy) { Text("Refresh") }; Button(onClick=model::checkImages,enabled=!model.busy && model.connection == "connected") { Text("Check images") } } }
   items(monitorPublisherAttention(snapshot,filter,query),key={"publisher-attention-${it.id}"}) { publisher ->
@@ -147,7 +180,7 @@ class MainActivity: ComponentActivity() {
   Text(if(container==null) "Compose project · ${project.containers.size} containers" else "${container.state} · ${container.health.ifBlank { "No health check" }}",Modifier.padding(vertical=8.dp))
   Row { listOf("Overview","Logs").forEach { name -> TextButton(onClick={tab=name}) { Text(name,fontWeight=if(tab==name) FontWeight.Bold else FontWeight.Normal) } } }; HorizontalDivider()
   if(tab=="Logs") LogScreen(model,project.name,container?.id)
-  else LazyColumn(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(vertical=16.dp)) {
+  else LazyColumn(Modifier.fillMaxSize().testTag("project-overview-list"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(vertical=16.dp)) {
    if(container!=null) item { Section("Container details") {
     SelectionContainer { Column(verticalArrangement=Arrangement.spacedBy(10.dp)) { Text("ID: ${container.id}"); Text("Image: ${container.image}"); Text("State: ${container.state}"); Text("Monitor: ${container.monitorStatus}"); Text(container.monitorReason); Text("Restart count: ${container.restartCount}"); if(container.healthOutput.isNotBlank()) Text(container.healthOutput); Text("Current digest: ${container.currentDigest}"); Text("Proposed digest: ${container.proposedDigest}"); if(container.updateError.isNotBlank()) Text(container.updateError) } }
    } }
@@ -181,7 +214,7 @@ class MainActivity: ComponentActivity() {
    return page.hasNewer
   } catch(e: Exception) {
    if(e is CancellationException) throw e
-   if(e is ApiFailure && e.status==401) model.expired(api)
+   if(e is ApiFailure && e.status==401) return false // The session observer handles revocation.
    if((e is ApiFailure && e.status in setOf(400,409) && (older||newer)) || e is IllegalStateException) { resetRequired=true; follow=false }
    error=e.message
    return false

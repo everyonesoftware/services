@@ -118,7 +118,13 @@ func localRepositoryDigest(ref imageReference, repoDigests []string) string {
 }
 
 func hasLocalDigest(ref imageReference, repoDigests []string, digest string) bool {
-	return localRepositoryDigest(ref, repoDigests) == digest
+	for _, value := range repoDigests {
+		repository, candidate, ok := splitRepoDigest(value)
+		if ok && repository == ref.canonicalRepository() && candidate == digest {
+			return true
+		}
+	}
+	return false
 }
 
 func splitRepoDigest(value string) (string, string, bool) {

@@ -158,7 +158,7 @@ func TestDurableNetworkUpdateSurvivesSelfReattachment(t *testing.T) {
 			for _, name := range []string{"vpn", "services"} {
 				members = append(members, groups.Container{ID: "old-" + name, Name: name, Image: name + ":latest", Project: "self", Service: name, State: "running", ComposeWorkingDir: root, ComposeConfigFiles: []string{configPath}})
 			}
-			worker := Executor{Store: store, Source: &fixtureSource{members: members}, Checker: namespaceChecker{}, Updater: composeupdate.NewWithRunner(root, root, "/var/run/docker.sock", runner), Engine: NewEngine(docker.URL, docker.Client()), Project: "self", Service: "services"}
+			worker := Executor{Store: store, Source: &fixtureSource{members: members}, Checker: namespaceChecker{}, Updater: composeupdate.NewWithRunner(root, root, "/var/run/docker.sock", runner), Engine: NewEngine(docker.URL, docker.Client()), Project: "self", Service: "services", allowUnreviewed: true}
 			err = worker.Execute(context.Background(), op.ID)
 			got, e := store.Get(op.ID)
 			if e != nil {

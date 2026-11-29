@@ -36,6 +36,10 @@ type NetworkRuntime struct {
 	Inspect                 func(context.Context, string) (NetworkContainer, error)
 	Persist                 func(UpdatePlan) error
 	CheckNamespaceConsumers func(context.Context, string) error
+	// CheckNamespaceScope verifies daemon-wide namespace consumers. Network
+	// edges map authorized running consumer IDs to their exact provider IDs.
+	// No PID or IPC edges are authorized.
+	CheckNamespaceScope func(ctx context.Context, target string, networkEdges map[string]string) error
 }
 type networkRuntimeKey struct{}
 
@@ -49,6 +53,8 @@ type privateOutputRunner interface {
 type resolvedService struct {
 	Image         string `json:"image"`
 	NetworkMode   string `json:"network_mode"`
+	PID           string `json:"pid"`
+	IPC           string `json:"ipc"`
 	ContainerName string `json:"container_name"`
 	Volumes       []struct {
 		Type string `json:"type"`
@@ -75,6 +81,7 @@ func (u *Updater) networkPlan(ctx context.Context, snapshot composeSnapshot, con
 	providers := map[string]string{}
 	selected := map[string]bool{}
 	selection, explicit := ctx.Value(imageSelectionKey{}).(ImageSelection)
+	reviewed := reviewedDigests(ctx)
 	for _, c := range containers {
 		if _, exists := byName[c.Service]; exists {
 			return fail(fmt.Errorf("ambiguous Compose service %s", c.Service))
@@ -84,14 +91,8 @@ func (u *Updater) networkPlan(ctx context.Context, snapshot composeSnapshot, con
 			return fail(fmt.Errorf("Compose image configuration drift for %s", c.Service))
 		}
 		if explicit && c.Service == selection.Service {
-			// These can fetch or start additional images despite --pull never.
-			for _, volume := range cfg.Volumes {
-				if volume.Type == "image" {
-					return fail(fmt.Errorf("image-backed volume not supported for an explicit image change"))
-				}
-			}
-			if len(cfg.PreStart) != 0 && string(cfg.PreStart) != "null" && string(cfg.PreStart) != "[]" {
-				return fail(fmt.Errorf("pre-start hooks not supported for an explicit image change"))
+			if err := checkPinnedImageInputs(cfg); err != nil {
+				return fail(err)
 			}
 		}
 		actual, e := runtime.Inspect(ctx, c.ID)
@@ -101,9 +102,15 @@ func (u *Updater) networkPlan(ctx context.Context, snapshot composeSnapshot, con
 		if actual.ID != c.ID || actual.Project != c.Project || actual.Service != c.Service || !strings.HasPrefix(actual.Image, "sha256:") {
 			return fail(fmt.Errorf("unverified service identity %s", c.Service))
 		}
+		if len(reviewed) > 0 && (!fullImageID.MatchString(actual.Image) ||
+			(c.ImageID != "" && c.ImageID != actual.Image) || (c.State == "running") != actual.Running ||
+			strings.TrimPrefix(actual.Name, "/") != strings.TrimPrefix(c.Name, "/")) {
+			return fail(fmt.Errorf("Compose service inventory drift for %s; review again", c.Service))
+		}
 		byName[c.Service] = c
 		observed[c.Service] = actual
-		if c.UpdateAvailable && actual.Running {
+		_, approved := reviewed[c.Service]
+		if actual.Running && ((len(reviewed) > 0 && approved) || (len(reviewed) == 0 && c.UpdateAvailable)) {
 			selected[c.Service] = true
 		}
 	}
@@ -222,6 +229,19 @@ func (u *Updater) networkPlan(ctx context.Context, snapshot composeSnapshot, con
 		plan.Services = append(plan.Services, PlannedService{Service: n, OldID: a.ID, OldImage: a.Image, ExpectedImage: a.Image, Provider: providers[n], ProviderOldID: observed[providers[n]].ID, Reason: reason, Running: a.Running})
 	}
 	return plan, runtime, nil
+}
+
+func checkPinnedImageInputs(cfg resolvedService) error {
+	// These can fetch or start additional images despite --pull never.
+	for _, volume := range cfg.Volumes {
+		if volume.Type == "image" {
+			return fmt.Errorf("image-backed volume not supported for a pinned image change")
+		}
+	}
+	if len(cfg.PreStart) != 0 && string(cfg.PreStart) != "null" && string(cfg.PreStart) != "[]" {
+		return fmt.Errorf("pre-start hooks not supported for a pinned image change")
+	}
+	return nil
 }
 
 // verifyServiceCardinality reads private, full-ID inventory including stopped

@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs'
 const server = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
 after(() => server.close())
 const components = await server.ssrLoadModule('/src/App.tsx')
+const { PublicationDetails } = await server.ssrLoadModule('/src/PublicationDetails.tsx')
 const fixture = { name: 'site', status: 'unhealthy', containers: [{ id: 'web', name: 'site-web-1', project: 'site', service: 'web', image: 'nginx:stable', state: 'running', health: 'unhealthy', monitorStatus: 'unhealthy', monitorReason: 'Probe failed', restartCount: 4, healthOutput: 'Connection refused <script>', updateAvailable: true, currentDigest: 'sha256:old', proposedDigest: 'sha256:new' }] }
 
 test('project list is a compact linked article with no container inspection or disclosure', () => {
@@ -136,19 +137,13 @@ test('container page exposes runtime reasons, escaped health output, image and r
   assert.match(standalone, /Compose configuration/)
 })
 
-test('update review names exact services and digests with downtime warning, native dialog and explicit confirmation', () => {
+test('update review initially shows checking and never renders cached digests or confirmation', () => {
   assert.equal(typeof components.UpdateDialog, 'function')
   const html = renderToStaticMarkup(createElement(components.UpdateDialog, { project: fixture, onClose: () => {}, onUpdated: () => {} }))
   assert.match(html, /<dialog/)
   assert.match(html, /aria-labelledby="update-title"/)
-  assert.match(html, /sha256:old/)
-  assert.match(html, /sha256:new/)
-  assert.match(html, /downtime/i)
-  assert.match(html, /selected services/i)
-  assert.match(html, /network-sharing dependents may also be recreated/i)
-  assert.match(html, /intentionally stopped services stay stopped/i)
-  assert.doesNotMatch(html, /Other services are not selected/)
-  assert.match(html, /Confirm &amp; update/)
+  assert.match(html, /Checking registry images/)
+  assert.doesNotMatch(html, /sha256:old|sha256:new|Confirm &amp; update/)
   assert.match(html, />Cancel</)
   assert.doesNotMatch(html, /updated successfully/)
 })
@@ -170,10 +165,10 @@ test('refreshing project labels reconciliation and hides stale publication detai
     if (Component === components.ContainerDetail) assert.match(html, /Health output/)
   }
 })
-const reviewMarkup = (project) => renderToStaticMarkup(createElement(components.UpdateDialog, { project, onClose() {}, onUpdated() {} }))
+const publicationMarkup = (project) => renderToStaticMarkup(createElement(PublicationDetails, { containers: project.containers }))
 
-test('manual update review renders publication provenance, version, publication time and safe GitHub links', () => {
-  const html = reviewMarkup(publicationProject(publication))
+test('publication details render provenance, version, publication time and safe GitHub links', () => {
+  const html = publicationMarkup(publicationProject(publication))
   assert.match(html, /Publish notification/)
   assert.match(html, /Available version/)
   assert.match(html, />v2\.1</)
@@ -183,8 +178,6 @@ test('manual update review renders publication provenance, version, publication 
   assert.match(html, /href="https:\/\/github.com\/acme\/site\/commit\/a{40}"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/)
   assert.match(html, /href="https:\/\/github.com\/acme\/site\/actions\/runs\/12345"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/)
   assert.match(html, /Workflow run/)
-  assert.match(html, /Confirm &amp; update/)
-  assert.match(html, />Cancel</)
 })
 
 test('publication links reject untrusted GitHub URLs and escape injected display text', () => {
@@ -197,15 +190,15 @@ test('publication links reject untrusted GitHub URLs and escape injected display
     'http://github.com/acme/site/actions/runs/12345',
     'https://github.com:443/acme/site/actions/runs/12345',
   ]) {
-    const html = reviewMarkup(publicationProject({ ...publication, runUrl, version: '<img src=x onerror=alert(1)>' }))
+    const html = publicationMarkup(publicationProject({ ...publication, runUrl, version: '<img src=x onerror=alert(1)>' }))
     assert.doesNotMatch(html, /<a[^>]*>Workflow run/)
     assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/)
     assert.doesNotMatch(html, /<img|onerror="/)
   }
   for (const sourceRepository of ['acme/../evil', 'evil.test/path/more', 'acme/site?x', 'acme/%2e%2e', 'acme/..', 'acme\\site', 'acme/site\n']) {
-    assert.doesNotMatch(reviewMarkup(publicationProject({ ...publication, sourceRepository })), /<a /)
+    assert.doesNotMatch(publicationMarkup(publicationProject({ ...publication, sourceRepository })), /<a /)
   }
-  assert.doesNotMatch(reviewMarkup(publicationProject({ ...publication, commit: 'not-a-sha<script>' })), /<a[^>]*\/commit\//)
+  assert.doesNotMatch(publicationMarkup(publicationProject({ ...publication, commit: 'not-a-sha<script>' })), /<a[^>]*\/commit\//)
 })
 
 test('container publication inspection preserves safe external links and escapes untrusted metadata', () => {
@@ -220,29 +213,26 @@ test('container publication inspection preserves safe external links and escapes
   assert.doesNotMatch(unsafe, /href="javascript:|<script>|<a[^>]*>Workflow run/)
 })
 
-test('missing, partial and unsupported publication data keep manual digest review usable', () => {
+test('missing and unsupported publication data are omitted; partial details stay safe', () => {
   for (const value of [undefined, null, {}, { schemaVersion: 99 }, { ...publication, schemaVersion: 2 }, 'unexpected']) {
-    const html = reviewMarkup(publicationProject(value))
+    const html = publicationMarkup(publicationProject(value))
     assert.doesNotMatch(html, /Publish notification|Invalid Date|href=/)
-    assert.match(html, /sha256:new/)
-    assert.match(html, /Confirm &amp; update/)
   }
-  const partial = reviewMarkup(publicationProject({ schemaVersion: 1, publishedAt: 'invalid', version: { invalid: true } }))
+  const partial = publicationMarkup(publicationProject({ schemaVersion: 1, publishedAt: 'invalid', version: { invalid: true } }))
   assert.match(partial, /Publish notification/)
   assert.match(partial, /Not reported/)
   assert.doesNotMatch(partial, /Invalid Date|href=|Available version/)
-  const noVersion = reviewMarkup(publicationProject({ ...publication, version: undefined }))
+  const noVersion = publicationMarkup(publicationProject({ ...publication, version: undefined }))
   assert.doesNotMatch(noVersion, /Available version/)
   assert.match(noVersion, /Workflow run/)
 })
 
-test('replicas share one publication detail without leaking another service or stale metadata', () => {
+test('replicas share one publication detail without leaking stale metadata', () => {
   const first = publicationProject(publication).containers[0]
   const project = { ...fixture, containers: [first, { ...first, id: 'replica' }, { ...first, id: 'db', service: 'db', updateAvailable: false, updatePublication: { ...publication, version: 'stale-db-version' } }] }
-  const html = reviewMarkup(project)
+  const html = publicationMarkup(project)
   assert.equal((html.match(/Publish notification/g) || []).length, 1)
   assert.doesNotMatch(html, /stale-db-version/)
-  assert.match(html, /2 replicas/)
 })
 
 test('publication details stay on container pages and leave manual actions unchanged', () => {
@@ -264,21 +254,14 @@ test('publication details stay on container pages and leave manual actions uncha
     assert.doesNotMatch(inspection, /<details|<summary/)
     assert.match(html, /Review 1 update/)
     const dialog = renderToStaticMarkup(createElement(components.UpdateDialog, { project, onClose() {}, onUpdated() { updated++ } }))
-    assert.deepEqual([...dialog.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(match => match[1]), ['Cancel', 'Confirm &amp; update'])
+    assert.deepEqual([...dialog.matchAll(/<button[^>]*>(.*?)<\/button>/g)].map(match => match[1]), ['Cancel'])
     assert.equal(reviewed, 0)
     assert.equal(updated, 0)
     assert.deepEqual(requests, [])
-    assert.doesNotMatch(html + inspection + dialog, /auto.?update|automatically (update|install)|registry check/i)
+    assert.doesNotMatch(html + inspection + dialog, /auto.?update|automatically (update|install)/i)
     const fallback = renderToStaticMarkup(createElement(components.ContainerDetail, { project: fixture, container: fixture.containers[0], onReview() {}, actionsDisabled: false }))
     assert.doesNotMatch(fallback, /Publish notification/)
   } finally { globalThis.fetch = originalFetch }
-})
-
-test('busy engine review offers queuing and explains fresh execution-time validation', () => {
-  const html = renderToStaticMarkup(createElement(components.UpdateDialog, { project: fixture, onClose: () => {}, onUpdated: () => {}, engineBusy: true }))
-  assert.match(html, /Confirm &amp; queue/)
-  assert.match(html, /re-checked before/i)
-  assert.match(html, /close this dialog/i)
 })
 
 test('Docker activity distinguishes running work, FIFO queue, results and stale visibility', () => {
@@ -316,13 +299,6 @@ test('self-update disconnect preserves the operation and explains automatic reco
   assert.match(html, /Waiting for replacement readiness/)
   assert.match(html, /Verifying/)
   assert.doesNotMatch(html, /Completed|update succeeded/i)
-})
-
-test('update review explains durable independent execution without promising automatic retry', () => {
-  const html = renderToStaticMarkup(createElement(components.UpdateDialog, { project: fixture, onClose: () => {}, onUpdated: () => {} }))
-  assert.match(html, /survive Services restarts/)
-  assert.match(html, /independent worker/)
-  assert.doesNotMatch(html, /held in memory|lost if Services restarts|automatically retried/)
 })
 
 test('interrupted results keep the queue pause and acknowledgement visible outside collapsed history', () => {

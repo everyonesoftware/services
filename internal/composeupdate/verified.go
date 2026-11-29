@@ -49,6 +49,12 @@ func (u *Updater) UpdateProjectVerified(ctx context.Context, containers []groups
 		members[c.Service] = c
 	}
 	selection, explicit := ctx.Value(imageSelectionKey{}).(ImageSelection)
+	if len(reviewedDigests(ctx)) > 0 {
+		if explicit {
+			return fmt.Errorf("conflicting image review modes")
+		}
+		return u.updateReviewed(ctx, directory, args, containers, members, snapshot, plan, runtime, imageID, verify)
+	}
 	reviewedScope := plan
 	var noRestart bool
 	var input []byte
@@ -163,7 +169,13 @@ func (u *Updater) applyPlan(ctx context.Context, directory string, args []string
 			}
 		}
 		if affectedProvider {
-			if err := u.runner.Run(ctx, directory, append(append([]string{}, args...), "stop", p.Service)); err != nil {
+			var err error
+			if snapshot != nil {
+				err = u.runSnapshot(ctx, directory, args, snapshot, "stop", p.Service)
+			} else {
+				err = u.runner.Run(ctx, directory, append(append([]string{}, args...), "stop", p.Service))
+			}
+			if err != nil {
 				return err
 			}
 		}
