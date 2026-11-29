@@ -22,6 +22,20 @@ func fixtureFiles(t *testing.T) map[string]string {
 	}
 	return files
 }
+
+// Removal coverage stays pinned to the former single-purpose workflow. The live
+// workflow also builds native apps and must not be automatically edited.
+func legacyFixtureFiles(t *testing.T) map[string]string {
+	t.Helper()
+	files := fixtureFiles(t)
+	workflow, err := os.ReadFile("testdata/services-publish-before-native.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files[".github/workflows/verify-and-publish.yml"] = string(workflow)
+	return files
+}
+
 func TestInspectRecognizesExistingHooksAtDefaultBranch(t *testing.T) {
 	app, _ := testApp(t)
 	files := fixtureFiles(t)

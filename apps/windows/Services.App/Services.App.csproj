@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup>
+  <OutputType>WinExe</OutputType><TargetFramework>net10.0-windows10.0.19041.0</TargetFramework><TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion><RuntimeIdentifier>win-x64</RuntimeIdentifier>
+  <UseWinUI>true</UseWinUI><EnableWindowsTargeting>true</EnableWindowsTargeting><WindowsPackageType>None</WindowsPackageType><WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained><SelfContained>true</SelfContained>
+  <EnableDefaultPageItems>false</EnableDefaultPageItems><EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+  <AppxGeneratePriEnabled Condition="'$(OS)' == 'Windows_NT'">true</AppxGeneratePriEnabled><AppxGeneratePriEnabled Condition="'$(OS)' != 'Windows_NT'">false</AppxGeneratePriEnabled><AppxGeneratePrisForPortableLibrariesEnabled>false</AppxGeneratePrisForPortableLibrariesEnabled>
+  <ApplicationIcon>Assets/Services.ico</ApplicationIcon>
+  <ApplicationManifest>app.manifest</ApplicationManifest><DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><RootNamespace>Services.App</RootNamespace><AssemblyName>Services</AssemblyName><Version>0.1.0</Version><PublishTrimmed>false</PublishTrimmed>
+ </PropertyGroup>
+ <ItemGroup><ProjectReference Include="../Services.Core/Services.Core.csproj"/><PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="1.8.260803003"/><PackageReference Include="Velopack" Version="1.2.161"/><EmbeddedResource Include="Shell.xaml" LogicalName="Services.App.Shell.xaml"/></ItemGroup>
+ <ItemGroup>
+  <Content Remove="Assets/Services.ico"/><None Remove="Assets/Services.ico"/>
+  <Content Remove="Assets/Services.png"/><None Remove="Assets/Services.png"/>
+  <Content Include="Assets/Services.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  <Content Include="Assets/Services.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+ </ItemGroup>
+ <Target Name="PublishMergedWinUIResources" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'"><Error Condition="!Exists('$(ProjectPriFullPath)')" Text="Native Windows publish requires merged WinUI resources."/><Copy SourceFiles="$(ProjectPriFullPath)" DestinationFiles="$(PublishDir)resources.pri"/></Target>
+</Project>

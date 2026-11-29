@@ -2,6 +2,28 @@
 
 A home-server monitoring console for one Docker Engine. Problems are shown first; applications are grouped by Compose project; image updates are always opt-in.
 
+<!-- current-downloads:start -->
+## Current downloads
+
+Each platform retains its independently published version. Native installers will appear here only after their publication is verified.
+
+| Platform | Version | Download | Status |
+| --- | --- | --- | --- |
+| Windows x64 | — | Not published yet | Native Windows client; first release pending verification. |
+| Android | — | Not published yet | Native Android client; first signed release pending verification. |
+| Web / Docker server | — | [Deployment instructions](#run) | Hosted by your own Services server; administrator account required. |
+<!-- current-downloads:end -->
+
+## Native clients
+
+The native Windows client lives in [`apps/windows`](apps/windows), and the native Android client in [`apps/android`](apps/android). Both connect to your existing Services server; they do not run Docker locally or replace the server. Complete first-administrator setup in the web console, then sign in using that server's HTTPS origin and an administrator account. Native clients use administrator sessions, not publisher or read-only integration keys. Passwords are not saved; session storage uses each platform's protected credential facilities.
+
+The clients provide project-first monitoring, project/container inspection, Overview and Logs tabs, activity, publisher status, reviewed image updates, and Settings. Advanced publisher setup and deletion remain in the existing web management console with its approval and cleanup safeguards. Keep runtime container health separate from publisher delivery status.
+
+Settings starts with **Current Version**, followed by Connection. App updates follow Music's compact grouped **What's new** structure and explicit **Check → Download → Install** flow. Windows uses Velopack and **Restart and install**; Android verifies the downloaded APK before requesting the system installer. Neither app installs updates automatically. App updates are independent of Docker image updates and require no Services credentials for GitHub downloads.
+
+The single main push workflow validates shared code, builds only changed platform inputs relative to verified publications, and publishes native assets into one normal Services release. The release and README use the same **Current downloads** inventory; an unchanged platform keeps its original version-specific URL. See [`docs/NATIVE-RELEASES.md`](docs/NATIVE-RELEASES.md) for packaging, signing, publication and verification details. Build/test success, native runtime acceptance and publication are separate gates; this section does not claim that unpublished clients are released.
+
 ## Accounts and API keys
 
 Services requires an administrator login for the dashboard and management API. On the first start, open the dashboard and create the initial administrator using the local token in `/data/admin-setup-token`. Read that file locally from the mounted data volume; do not put it in chat, GitHub, or logs. The token is generated automatically, survives restarts before setup, and cannot create another first administrator after setup. A later startup removes the obsolete file. No account password or API key needs to be added to Compose or an environment variable. Authentication storage failure prevents the HTTP server from starting rather than exposing an unprotected dashboard.
@@ -380,4 +402,4 @@ Tests use local Docker/registry HTTP fixtures and fake Compose runners; they do 
 
 ## Versioning and publishing
 
-CI tests the frontend and Go packages and builds the container. Default-branch and `v*` tag pushes publish `ghcr.io/everyonesoftware/services`. The numeric build version is the Git commit count; `APP_VERSION` defaults to `0` for local builds. The Compose image tag defaults to `latest`.
+The main workflow validates the selected components and builds each platform only when its inputs changed since its verified publication. When server inputs changed, non-PR runs publish `ghcr.io/everyonesoftware/services` and retain the original publication payload for notification retries. Native builds publish their independently verified packages into a normal Services release; unchanged platforms retain their original versions and download URLs. The server's numeric build version remains the Git commit count; native versions use `0.1.<count>`. `APP_VERSION` defaults to `0` for local server builds. The Compose image tag defaults to `latest`.

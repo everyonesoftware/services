@@ -78,7 +78,7 @@ func TestRemovalRejectsEscapedSurvivingExpressions(t *testing.T) {
 }
 
 func TestRemovalRejectsDanglingFailureJobConsumers(t *testing.T) {
-	original := fixtureFiles(t)[".github/workflows/verify-and-publish.yml"]
+	original := legacyFixtureFiles(t)[".github/workflows/verify-and-publish.yml"]
 	for name, consumer := range map[string]string{
 		"scalar-need":   "    needs: notification-failure\n",
 		"sequence-need": "    needs: [publish, notification-failure]\n",

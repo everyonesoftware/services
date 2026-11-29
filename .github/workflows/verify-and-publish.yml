@@ -6,9 +6,17 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      component:
+        description: Select independently changed components, or refresh downloads only
+        type: choice
+        options: [all, android, windows, server, maintenance]
+        default: all
+        required: true
 
 permissions:
   contents: read
+  actions: read
 
 # Keep each mutable-tag push and its notification together. queue:max retains
 # up to 100 pending runs; overflow is cancelled. This is not global dispatch
@@ -24,6 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.value }}
+      android: ${{ steps.detect.outputs.android }}
+      windows: ${{ steps.detect.outputs.windows }}
+      server: ${{ steps.detect.outputs.server }}
     steps:
       - name: Check out source
         uses: actions/checkout@v6
@@ -50,28 +61,40 @@ jobs:
       - name: Run publish notification tests
         run: node --test scripts/*.test.mjs
 
+      - name: Select changed components from verified publications
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_COMPONENT: ${{ github.event_name == 'workflow_dispatch' && inputs.component || 'auto' }}
+        run: node scripts/native-selection.mjs
+
       - name: Install frontend dependencies
+        if: steps.detect.outputs.server == 'true'
         working-directory: web
         run: npm ci
 
       - name: Run frontend tests
+        if: steps.detect.outputs.server == 'true'
         working-directory: web
         run: npm test
 
       - name: Build frontend
+        if: steps.detect.outputs.server == 'true'
         working-directory: web
         run: npm run build
 
       - name: Run Go tests
+        if: steps.detect.outputs.server == 'true'
         run: go test ./...
 
       - name: Build container image
+        if: github.event_name == 'pull_request' && steps.detect.outputs.server == 'true'
         run: docker build --build-arg APP_VERSION=${{ steps.version.outputs.value }} --tag services:${{ steps.version.outputs.value }} .
 
   publish:
-    name: Publish image to GHCR
+    name: Server
     needs: verify
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && needs.verify.outputs.server == 'true'
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.push.outputs.digest }}
@@ -147,6 +170,185 @@ jobs:
           overwrite: false
           include-hidden-files: false
           archive: true
+
+  android:
+    name: Android
+    needs: verify
+    if: needs.verify.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install pinned Android SDK
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"'
+      - name: Test, lint and assemble native Android
+        env:
+          COMMIT_COUNT: ${{ needs.verify.outputs.version }}
+        run: |
+          node --test apps/android/validation/*.test.mjs
+          bash apps/android/gradlew -p apps/android :app:testDebugUnitTest :app:lintDebug :app:assembleDebug "-PservicesCommitCount=$COMMIT_COUNT" --no-daemon
+      - name: Enable runner Android virtualization
+        run: |
+          sudo chown "$USER" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Exercise native Android shell, sessions and real HTTP flows
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          COMMIT_COUNT: ${{ needs.verify.outputs.version }}
+        with:
+          api-level: 29
+          arch: x86_64
+          target: default
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: bash -c 'status=0; bash apps/android/gradlew -p apps/android :app:connectedDebugAndroidTest "-PservicesCommitCount=$COMMIT_COUNT" --no-daemon || status=$?; mkdir -p dist/android-smoke; adb -s emulator-5554 pull /sdcard/Android/data/com.everyonesoftware.services/files/evidence dist/android-smoke/ || true; exit "$status"'
+      - name: Retain native Android acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: services-android-smoke-${{ github.sha }}
+          path: |
+            dist/android-smoke/
+            apps/android/app/build/reports/
+            apps/android/app/build/outputs/androidTest-results/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Build and verify signed Android release
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          COMMIT_COUNT: ${{ needs.verify.outputs.version }}
+          SERVICES_KEYSTORE_BASE64: ${{ secrets.SERVICES_KEYSTORE_BASE64 }}
+          SERVICES_KEYSTORE_PASSWORD: ${{ secrets.SERVICES_KEYSTORE_PASSWORD }}
+          SERVICES_KEY_ALIAS: ${{ secrets.SERVICES_KEY_ALIAS }}
+          SERVICES_KEY_PASSWORD: ${{ secrets.SERVICES_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in SERVICES_KEYSTORE_BASE64 SERVICES_KEYSTORE_PASSWORD SERVICES_KEY_ALIAS SERVICES_KEY_PASSWORD; do
+            test -n "${!name}" || { echo "::error::Missing release signing secret: $name"; exit 1; }
+          done
+          umask 077
+          export SERVICES_KEYSTORE_PATH="$RUNNER_TEMP/services-release.jks"
+          trap 'rm -f "$SERVICES_KEYSTORE_PATH"' EXIT
+          printf '%s' "$SERVICES_KEYSTORE_BASE64" | base64 --decode > "$SERVICES_KEYSTORE_PATH"
+          bash apps/android/gradlew -p apps/android :app:assembleRelease "-PservicesCommitCount=$COMMIT_COUNT" --no-daemon
+          node scripts/native-release.mjs android-package --apk apps/android/app/build/outputs/apk/release/app-release.apk --directory dist/android
+      - name: Retain verified signed Android inventory
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: services-android-${{ github.sha }}
+          path: dist/android/
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 30
+          include-hidden-files: false
+
+  windows:
+    name: Windows
+    needs: verify
+    if: needs.verify.outputs.windows == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: apps/windows/global.json
+      - name: Test native Windows core
+        run: dotnet test apps/windows/Services.Core.Tests/Services.Core.Tests.csproj -c Release
+      - name: Build self-contained native payload and Velopack inventory
+        run: ./apps/windows/scripts/build-windows-installer.ps1 -Version "0.1.${{ needs.verify.outputs.version }}" -SourceCommit "${{ github.sha }}" -OutputDirectory dist/windows-build -AllowUnsigned
+      - name: Revalidate packaged Windows inventory
+        run: node scripts/native-release.mjs validate --platform windows --directory dist/windows-build/releases
+      - name: Install, launch, screenshot and uninstall native Windows app
+        timeout-minutes: 7
+        run: ./apps/windows/scripts/test-windows-installer.ps1 -InstallerPath dist/windows-build/releases/ServicesWindows-win-x64-Setup.exe -EvidenceDirectory dist/windows-smoke
+      - name: Retain native Windows smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: services-windows-smoke-${{ github.sha }}
+          path: dist/windows-smoke/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Retain smoke-tested Windows inventory
+        if: success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: services-windows-${{ github.sha }}
+          path: dist/windows-build/releases/
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 30
+          include-hidden-files: false
+
+  release:
+    name: Final native release and current downloads
+    needs: [verify, android, windows]
+    # A failed platform must not strand the other platform's verified inventory.
+    # Docs-only/maintenance runs still refresh both managed download blocks.
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    # The workflow lock serializes container push/notify AND release/README writes.
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - name: Restore this run's Android inventory
+        if: needs.android.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: services-android-${{ github.sha }}
+          path: dist/android
+          digest-mismatch: error
+      - name: Restore this run's Windows inventory
+        if: needs.windows.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: services-windows-${{ github.sha }}
+          path: dist/windows
+          digest-mismatch: error
+      - name: Exact-source no-clobber publication and asset byte readback
+        env:
+          ANDROID_RESULT: ${{ needs.android.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$ANDROID_RESULT" == success ]]; then args+=(--android dist/android); fi
+          if [[ "$WINDOWS_RESULT" == success ]]; then args+=(--windows dist/windows); fi
+          node scripts/native-release.mjs publish "${args[@]}"
+      - name: Refresh README with blob-SHA CAS and release download table
+        if: ${{ !cancelled() }}
+        run: node scripts/current-downloads.mjs --publish
 
   notify:
     name: Notify Services of published image

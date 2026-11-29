@@ -12,7 +12,7 @@ import (
 func TestRemoveWorkflowRejectsStaleApproval(t *testing.T) {
 	app, _ := testApp(t)
 	sha := baseSHA
-	files := fixtureFiles(t)
+	files := legacyFixtureFiles(t)
 	c := fakeClient(t, planTransport(t, files, &sha, nil))
 	plan, err := c.PlanWorkflowRemoval(context.Background(), app, repository)
 	if err != nil || !plan.Supported {
@@ -29,7 +29,7 @@ func TestRemoveWorkflowPRExactReadbackAndDeletion(t *testing.T) {
 		t.Run(conflict, func(t *testing.T) {
 			app, _ := testApp(t)
 			sha := baseSHA
-			files := fixtureFiles(t)
+			files := legacyFixtureFiles(t)
 			c := fakeClient(t, planTransport(t, files, &sha, nil))
 			plan, err := c.PlanWorkflowRemoval(context.Background(), app, repository)
 			if err != nil || !plan.Supported {

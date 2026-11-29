@@ -80,7 +80,7 @@ func TestPlanRemovalPreservesPublishersAndSharedHelpers(t *testing.T) {
 			}
 		})
 	}
-	files := fixtureFiles(t)
+	files := legacyFixtureFiles(t)
 	sha := baseSHA
 	c := fakeClient(t, planTransport(t, files, &sha, nil))
 	plan, err := c.PlanWorkflowRemoval(context.Background(), app, repository)

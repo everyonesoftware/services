@@ -134,7 +134,7 @@ func TestHookRejectsIncompleteOrCustomStructuralChains(t *testing.T) {
 						continue
 					}
 					for i, step := range ss.Content {
-						if action(step, "actions/download-artifact") {
+						if action(step, "actions/download-artifact") && strings.Contains(yamlValue(yamlField(step, "with"), "name"), "needs.publish.outputs.") {
 							extra := &yaml.Node{Kind: yaml.MappingNode}
 							setHookField(extra, "run", "echo corrupted > $RUNNER_TEMP/services-publish/published.json")
 							ss.Content = append(ss.Content[:i+1], append([]*yaml.Node{extra}, ss.Content[i+1:]...)...)

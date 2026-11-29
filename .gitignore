@@ -5,3 +5,14 @@ web/dist/
 .env.*
 !.env.example
 /data/
+apps/android/.gradle/
+apps/android/.kotlin/
+apps/android/local.properties
+apps/android/**/build/
+apps/windows/**/bin/
+apps/windows/**/obj/
+apps/windows/artifacts/
+apps/windows/**/TestResults/
+dist/
+core
+core.*
