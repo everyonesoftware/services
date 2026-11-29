@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {existsSync,readFileSync} from 'node:fs';
 import {validateInventory, publishRelease, verifiedPublications, github} from './native-release.mjs';
 const sha='a'.repeat(40), digest=b=>createHash('sha256').update(b).digest('hex');
 function fixture() {
@@ -94,4 +95,18 @@ test('gh boundary uses no shell and only 404 is optional',()=>{
  assert.equal(calls[0].opts.shell,false);
  assert.ok(calls[0].args.includes('--slurp'));
  assert.throws(()=>github('../bad'));
+});
+test('gh supplies binary assets from a length-known file and cleans up on failure',()=>{
+ const bytes=Buffer.from([0,0xff,0xc3,0xa9,0x0a]);
+ let file;
+ const api=github('everyonesoftware/services',(cmd,args,opts)=>{
+  assert.equal(cmd,'gh');
+  file=args[args.indexOf('--input')+1];
+  assert.notEqual(file,'-');
+  assert.deepEqual(readFileSync(file),bytes);
+  assert.equal(opts.input,undefined);
+  return {status:1,stderr:'upload rejected'};
+ });
+ assert.throws(()=>api('upload/1',{name:'installer.exe',bytes}),/upload rejected/);
+ assert.equal(existsSync(file),false);
 });
