@@ -9,8 +9,8 @@ Each platform links to its latest verified publication. Unchanged platforms reta
 
 | Platform | Version | Download | Status |
 | --- | --- | --- | --- |
-| Windows x64 | — | Not yet published | Awaiting verified publication. |
-| Android | — | Not yet published | Awaiting verified publication. |
+| Windows x64 | 0.1.93 | [Download installer (.exe)](https://github.com/everyonesoftware/services/releases/download/v0.1.93/ServicesWindows-win-x64-Setup.exe) · [SHA-256](https://github.com/everyonesoftware/services/releases/download/v0.1.93/ServicesWindows-win-x64-Setup.exe.sha256) | Unsigned installer; Windows may display a security warning. |
+| Android | 0.1.93 | [Download APK](https://github.com/everyonesoftware/services/releases/download/v0.1.93/services-android-0.1.93.apk) · [SHA-256](https://github.com/everyonesoftware/services/releases/download/v0.1.93/services-android-0.1.93.apk.sha256) | Signed APK; install manually on your device. |
 | Web / server | Included in server | [GHCR container](https://github.com/everyonesoftware/services/pkgs/container/services) | Host your own Services server; the working web dashboard is included, not a separate download. |
 
 Native apps require your own Services server; no hosted service is provided.
