@@ -47,6 +47,9 @@ $mutationStarted = $false
 $transcriptStarted = $false
 $nativeReady = $false
 $window = $null
+$startMenuLink = $null
+$adminTools = @()
+$systemConsoleLinks = @()
 $registryPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ServicesWindows'
 
 function Write-Json($Value, [string]$Name) {
@@ -102,6 +105,20 @@ function Invoke-BoundedProcess([string]$Executable, [string[]]$Arguments, [strin
         $process.Dispose()
     }
 }
+function Test-WindowsServicesConsoleLink($Link, [string[]]$AdminToolsRoots, [string]$WindowsDirectory) {
+    # Do not exempt files named Services globally. Match the exact Windows Administrative
+    # Tools slot AND the system MMC snap-in. WScript may expose the .msc or MMC + arguments.
+    if ($Link.reparsePoint -or -not $WindowsDirectory -or -not ($AdminToolsRoots | Where-Object {
+        $_ -and $Link.path -ieq (Join-Path $_ 'Services.lnk')
+    })) { return $false }
+    $target = [Environment]::ExpandEnvironmentVariables($Link.target)
+    $arguments = [Environment]::ExpandEnvironmentVariables($Link.arguments).Trim()
+    $console = [IO.Path]::Combine($WindowsDirectory, 'System32', 'services.msc')
+    $mmc = [IO.Path]::Combine($WindowsDirectory, 'System32', 'mmc.exe')
+    if ($target -ieq $console) { return $arguments -in @('', '/s') }
+    $escaped = [regex]::Escape($console)
+    return $target -ieq $mmc -and $arguments -match ('^(?:/s\s+)?(?:"' + $escaped + '"|' + $escaped + ')(?:\s+/s)?$')
+}
 function Get-StartMenuLinks {
     $roots = @([Environment]::GetFolderPath('StartMenu'), [Environment]::GetFolderPath('CommonStartMenu'),
         [Environment]::GetFolderPath('DesktopDirectory'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
@@ -109,25 +126,70 @@ function Get-StartMenuLinks {
     try {
         foreach ($root in $roots | Select-Object -Unique) {
             if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
-            foreach ($file in Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -File) {
+            foreach ($file in Get-ChildItem -LiteralPath $root -Filter '*.lnk' -Recurse -File -Force) {
                 $link = $shell.CreateShortcut($file.FullName)
                 try {
                     if ($file.BaseName -in @('Services', 'ServicesWindows') -or
                         ($installRoot -and $link.TargetPath.StartsWith($installRoot + '\', [StringComparison]::OrdinalIgnoreCase))) {
-                        [pscustomobject]@{ path = $file.FullName; target = $link.TargetPath; arguments = $link.Arguments }
+                        $record = [pscustomobject]@{ path = $file.FullName; target = $link.TargetPath
+                            arguments = $link.Arguments; systemConsole = $false; sha256 = $null
+                            reparsePoint = [bool]($file.Attributes -band [IO.FileAttributes]::ReparsePoint) }
+                        if (Test-WindowsServicesConsoleLink $record $adminTools ([Environment]::GetFolderPath('Windows'))) {
+                            $record.systemConsole = $true
+                            $record.sha256 = (Get-FileHash -LiteralPath $record.path -Algorithm SHA256).Hash
+                        }
+                        $record
                     }
                 } finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
             }
         }
     } finally { $null = [Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
 }
+function Assert-SystemConsoleLinksUnchanged($Links) {
+    $current = @($Links | Where-Object systemConsole)
+    if ($current.Count -ne $systemConsoleLinks.Count) { throw 'Windows Services console shortcut inventory changed' }
+    foreach ($previous in $systemConsoleLinks) {
+        if (-not @($current | Where-Object { $_.path -ieq $previous.path -and $_.sha256 -ceq $previous.sha256 }).Count) {
+            throw "Windows Services console shortcut changed: $($previous.path)"
+        }
+    }
+}
+function Assert-ShortcutPreflight($Links, [string]$LinkPath) {
+    if (@($Links | Where-Object { -not $_.systemConsole }).Count -or (Test-Path -LiteralPath $LinkPath)) {
+        throw 'Existing Services shortcut or occupied launcher path: refusing to overwrite it (see preflight-shortcuts.json)'
+    }
+    $folder = [IO.DirectoryInfo]::new((Split-Path -Parent $LinkPath))
+    for ($ancestor = $folder.Parent; $null -ne $ancestor; $ancestor = $ancestor.Parent) {
+        $entry = Get-Item -LiteralPath $ancestor.FullName -Force -ErrorAction Stop
+        if (-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unsafe Services shortcut ancestor: $($ancestor.FullName)"
+        }
+    }
+    # Velopack can remove the parent folder on uninstall if it is empty.
+    # Require an unoccupied vendor folder, including dangling directory links.
+    if (@(Get-ChildItem -LiteralPath $folder.Parent.FullName -Force -ErrorAction Stop |
+            Where-Object { $_.Name -ieq $folder.Name }).Count) {
+        throw "Existing Services shortcut folder: $($folder.FullName)"
+    }
+}
+function Assert-InstalledStartMenuLink($Links, [string]$LinkPath, [string]$Executable) {
+    Assert-SystemConsoleLinksUnchanged $Links
+    $appLinks = @($Links | Where-Object { -not $_.systemConsole })
+    if ($appLinks.Count -ne 1 -or $appLinks[0].path -ine $LinkPath -or $appLinks[0].target -ine $Executable -or
+        $appLinks[0].arguments -or $appLinks[0].reparsePoint) {
+        throw "Expected exactly the vendor-scoped Start menu shortcut to the installed Services.exe: $LinkPath"
+    }
+}
 function Get-RemainingInstallation {
     $files = @()
     if (Test-Path -LiteralPath $installRoot) {
         $files = @(Get-ChildItem -LiteralPath $installRoot -File -Recurse -Force | Select-Object -ExpandProperty FullName)
     }
+    $links = @(Get-StartMenuLinks)
     [pscustomobject]@{ files = $files; registryPresent = (Test-Path -LiteralPath $registryPath)
-        shortcuts = @(Get-StartMenuLinks); processes = @(Get-OwnedProcesses | Select-Object ProcessId, ExecutablePath) }
+        shortcuts = @($links | Where-Object { -not $_.systemConsole }); shortcutSlotPresent = (Test-Path -LiteralPath $startMenuLink)
+        systemConsoleShortcuts = @($links | Where-Object systemConsole)
+        processes = @(Get-OwnedProcesses | Select-Object ProcessId, ExecutablePath) }
 }
 function Save-WindowScreenshot($Candidate) {
     # Refuse a background/occluded window: capture pixels from a foreground visible window.
@@ -175,7 +237,16 @@ try {
     if (Test-Path -LiteralPath $registryPath) { throw 'Existing ServicesWindows registration: use a disposable account' }
     if (Test-Path -LiteralPath $appProfile) { throw 'Existing Services profile: refusing to alter user data' }
     if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'ServicesWindows')) { throw 'Existing default ServicesWindows installation' }
-    if (@(Get-StartMenuLinks).Count) { throw 'Existing Start menu shortcut: refusing to overwrite Services links' }
+    # Match pinned Velopack's FOLDERID_StartMenu + Programs + packAuthors + packTitle.
+    $startMenu = [Environment]::GetFolderPath('StartMenu')
+    if (-not $startMenu) { throw 'Cannot resolve the per-user Start menu' }
+    $linkFolder = Join-Path $startMenu 'Programs/EveryoneSoftware'
+    $startMenuLink = Join-Path $linkFolder 'Services.lnk'
+    $adminTools = @([Environment]::GetFolderPath('AdminTools'), [Environment]::GetFolderPath('CommonAdminTools'))
+    $beforeLinks = @(Get-StartMenuLinks)
+    Write-Json $beforeLinks 'preflight-shortcuts.json'
+    Assert-ShortcutPreflight $beforeLinks $startMenuLink
+    $systemConsoleLinks = @($beforeLinks | Where-Object systemConsole)
     if (-not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
         throw 'An interactive non-session-0 Windows desktop is required (hosted runner capability is not assumed)'
     }
@@ -254,9 +325,7 @@ namespace ServicesSmoke {
     Write-Json ($registration | Select-Object DisplayName, DisplayVersion, InstallLocation, UninstallString) 'registration.json'
     $links = @(Get-StartMenuLinks)
     Write-Json $links 'installed-shortcuts.json'
-    if (-not @($links | Where-Object { $_.target.StartsWith($installRoot + '\', [StringComparison]::OrdinalIgnoreCase) }).Count) {
-        throw 'No installed Services Start menu shortcut targets the isolated installation'
-    }
+    Assert-InstalledStartMenuLink $links $startMenuLink $appExe
     $summary.installVerified = $true
     $previousDiagnostics = $env:SERVICES_STARTUP_DIAGNOSTICS
     try {
@@ -311,11 +380,14 @@ namespace ServicesSmoke {
     $removeDeadline = [DateTime]::UtcNow.AddSeconds($RemovalTimeoutSeconds)
     do {
         $remaining = Get-RemainingInstallation
-        if (-not $remaining.files.Count -and -not $remaining.registryPresent -and -not $remaining.shortcuts.Count -and -not $remaining.processes.Count) { break }
+        if (-not $remaining.files.Count -and -not $remaining.registryPresent -and -not $remaining.shortcuts.Count -and
+            -not $remaining.shortcutSlotPresent -and -not $remaining.processes.Count) { break }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $removeDeadline)
     Write-Json $remaining 'uninstallRemaining.json'
-    if ($remaining.files.Count -or $remaining.registryPresent -or $remaining.shortcuts.Count -or $remaining.processes.Count) {
+    Assert-SystemConsoleLinksUnchanged $remaining.systemConsoleShortcuts
+    if ($remaining.files.Count -or $remaining.registryPresent -or $remaining.shortcuts.Count -or
+        $remaining.shortcutSlotPresent -or $remaining.processes.Count) {
         throw 'Remaining installed payload, registry, shortcuts, or processes after silent uninstall'
     }
     $summary.uninstallVerified = $true
@@ -355,8 +427,12 @@ namespace ServicesSmoke {
         try { Stop-OwnedProcesses } catch { $summary.cleanupErrors += "Stop after uninstall: $_" }
         # These are only newly created test-owned links/profile/key, never existing user state.
         try {
+            $preExistingSystemPaths = @($systemConsoleLinks | ForEach-Object { $_.path })
             foreach ($link in @(Get-StartMenuLinks)) {
-                if ($link.target.StartsWith($installRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $link.path -Force }
+                if ($link.path -notin $preExistingSystemPaths -and -not $link.systemConsole -and -not $link.reparsePoint -and
+                    $link.target.StartsWith($installRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+                    Remove-Item -LiteralPath $link.path -Force
+                }
             }
             if (Test-Path -LiteralPath $registryPath) {
                 $entry = Get-ItemProperty -LiteralPath $registryPath
@@ -365,6 +441,13 @@ namespace ServicesSmoke {
             }
             if (Test-Path -LiteralPath $appProfile) { Remove-Item -LiteralPath $appProfile -Recurse -Force }
         } catch { $summary.cleanupErrors += "User state: $_" }
+        if ($summary.status -ne 'passed') {
+            try {
+                $afterCleanupLinks = @(Get-StartMenuLinks)
+                Write-Json $afterCleanupLinks 'cleanup-shortcuts.json'
+                Assert-SystemConsoleLinksUnchanged $afterCleanupLinks
+            } catch { $summary.cleanupErrors += "Shortcut preservation: $_" }
+        }
         try {
             # Bounded retry allows Velopack's delayed Update.exe self-delete to finish first.
             $cleanupDeadline = [DateTime]::UtcNow.AddSeconds(15)

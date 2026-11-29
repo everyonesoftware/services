@@ -39,9 +39,14 @@ class SessionCookies(private val origin: HttpUrl, saved: List<String> = emptyLis
  private var cookies = saved.mapNotNull { Cookie.parse(origin, it) }
  private var revoked = false
  @Synchronized override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) { if (!revoked && url.host == origin.host && url.port == origin.port && url.scheme == origin.scheme) this.cookies = (this.cookies.filter { old -> cookies.none { it.name == old.name } } + cookies).filter { it.expiresAt > System.currentTimeMillis() } }
- @Synchronized override fun loadForRequest(url: HttpUrl) = if (url.host == origin.host && url.port == origin.port && url.scheme == origin.scheme) cookies.filter { it.matches(url) && it.expiresAt > System.currentTimeMillis() } else emptyList()
+ @Synchronized override fun loadForRequest(url: HttpUrl): List<Cookie> {
+  // Reject at cookie selection, so a racing call cannot proceed with an empty jar.
+  if (revoked) throw ApiFailure(401, "Unauthorized")
+  return if (url.host == origin.host && url.port == origin.port && url.scheme == origin.scheme) cookies.filter { it.matches(url) && it.expiresAt > System.currentTimeMillis() } else emptyList()
+ }
  @Synchronized fun export() = cookies.map { it.toString() }
  @Synchronized fun clear() { cookies = emptyList() }
+
  @Synchronized internal fun revoke(): Boolean {
   if (revoked) return false
   revoked = true
@@ -85,7 +90,11 @@ class ServerApi internal constructor(value: String, savedCookies: List<String>, 
     try {
      kotlinx.coroutines.withContext(io) { call.await { response ->
       // A received 401 belongs to the session, even if the screen no longer awaits it.
-      if (response.code == 401 && cookies.revoke()) onUnauthorized?.invoke()
+      if (response.code == 401 && cookies.revoke()) {
+       // Stop siblings before OkHttp promotes queued calls or Main clears the old client.
+       cancel()
+       onUnauthorized?.invoke()
+      }
      }.use { response ->
       if (response.code == 401) throw ApiFailure(401, "Unauthorized")
       val text = response.body?.source()?.let { source -> if (source.request(8L * 1024 * 1024 + 1)) throw IOException("Response safety limit exceeded"); source.readUtf8() }.orEmpty()

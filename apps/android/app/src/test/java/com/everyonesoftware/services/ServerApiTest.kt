@@ -80,6 +80,57 @@ class ServerApiTest {
   }
  }
 
+ @Test fun refreshReadQueuedBehindUnauthorizedResponseDoesNotReachServer() = runBlocking {
+  MockWebServer().use { server ->
+   val release401 = CountDownLatch(1)
+   server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+    override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
+     if (request.path == "/api/projects" && release401.await(5, TimeUnit.SECONDS)) MockResponse().setResponseCode(401)
+     else MockResponse().setBody("""{"operations":[]}""")
+   }
+   val scheduler = TestCoroutineScheduler()
+   val client = ServerApi(server.url("/").toString(), listOf("services_session=fixture; Path=/"), StandardTestDispatcher(scheduler))
+   val idle = CountDownLatch(1)
+   client.http.dispatcher.apply {
+    maxRequestsPerHost = 1
+    idleCallback = Runnable { idle.countDown() }
+   }
+   val trigger = launch(start = CoroutineStart.UNDISPATCHED) { runCatching { client.projects() } }
+   val queued = launch(start = CoroutineStart.UNDISPATCHED) { runCatching { client.operations() } }
+   try {
+    scheduler.runCurrent()
+    val first = server.takeRequest(5, TimeUnit.SECONDS)
+    assertEquals("/api/projects", first?.path)
+    assertEquals("services_session=fixture", first?.getHeader("Cookie"))
+    assertEquals(1, client.http.dispatcher.queuedCallsCount())
+    release401.countDown()
+    // The dispatcher can promote the queued read before Main handles revocation.
+    assertTrue("Transport did not drain", idle.await(5, TimeUnit.SECONDS))
+    assertTrue(client.cookies.export().isEmpty())
+    val later = server.takeRequest(0, TimeUnit.SECONDS)
+    assertNull("Queued request reached the server: ${later?.path}", later)
+   } finally {
+    release401.countDown()
+    trigger.cancel(); queued.cancel()
+    scheduler.runCurrent()
+    trigger.join(); queued.join()
+   }
+  }
+ }
+
+ @Test fun revokedClientCannotSendAnotherReadOrMutation() = runBlocking {
+  MockWebServer().use { server ->
+   server.enqueue(MockResponse().setResponseCode(401))
+   server.enqueue(MockResponse().setResponseCode(401))
+   server.enqueue(MockResponse().setResponseCode(401))
+   val client = ServerApi(server.url("/").toString(), listOf("services_session=fixture; Path=/"))
+   assertEquals(401, (runCatching { client.projects() }.exceptionOrNull() as? ApiFailure)?.status)
+   assertEquals(401, (runCatching { client.operations() }.exceptionOrNull() as? ApiFailure)?.status)
+   assertEquals(401, (runCatching { client.request("/api/updates/check", mutation = true) }.exceptionOrNull() as? ApiFailure)?.status)
+   assertEquals("Only the request that received the 401 may reach the server", 1, server.requestCount)
+  }
+ }
+
  @Test fun reviewedReplicasSubmitOneExactTargetOnce() { runBlocking {
   MockWebServer().use { server ->
    server.enqueue(review(image("one"), image("two")))

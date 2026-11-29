@@ -54,8 +54,8 @@ dotnet test apps/windows/Services.Core.Tests/Services.Core.Tests.csproj -c Relea
 # Focused changelog regression tests.
 dotnet test apps/windows/Services.Core.Tests/Services.Core.Tests.csproj -c Release --filter FullyQualifiedName~ChangelogTests
 
-# Source-wiring contracts and decoded branding checks.
-node --test apps/windows/validation/native-contracts.test.mjs apps/windows/validation/branding.test.mjs
+# Source-wiring, decoded branding and installer shortcut policy (requires pwsh).
+node --test apps/windows/validation/*.test.mjs
 
 # Real local Go dashboard + C# client; isolated fixture, not production Docker/accounts.
 node apps/windows/validation/server-integration.mjs
@@ -64,7 +64,7 @@ node apps/windows/validation/server-integration.mjs
 node apps/windows/scripts/generate-icons.mjs
 ```
 
-The branding test decodes all seven PNG images inside the ICO (16/24/32/48/64/128/256), checks PNG CRCs, decompression and RGBA scanlines, representative background/transparency/pulse pixels, and the standalone 256px PNG. It also rejects corrupted/truncated images and runs the actual generator twice in an isolated scratch tree, comparing exact output bytes without rewriting checkout assets. It is a separate check; the packaging script's existing Node gate runs `native-contracts.test.mjs`.
+The branding test decodes all seven PNG images inside the ICO (16/24/32/48/64/128/256), checks PNG CRCs, decompression and RGBA scanlines, representative background/transparency/pulse pixels, and the standalone 256px PNG. It also rejects corrupted/truncated images and runs the actual generator twice in an isolated scratch tree, comparing exact output bytes without rewriting checkout assets. The shortcut policy test exercises the smoke script's PowerShell checks without running Setup or modifying real Start menu links. Packaging runs both as part of its Node gate.
 
 ## Native build, installer and acceptance
 
@@ -81,6 +81,8 @@ node scripts/native-release.mjs validate --platform windows --directory dist/win
 ```
 
 `build-installer.ps1` is a compatibility entry point; `build-windows-installer.ps1` owns packaging. Packaging verifies exact HEAD/source and `0.1.<commit-count>` (count 1..65534), runs core and source contracts, publishes the real self-contained `Services.exe`, requires native runtime/PRI payloads and matching assembly source metadata, restores the pinned `vpk` tool, and packs `ServicesWindows` with the Services ICO. The ICO is also embedded in the executable and copied for the running window's `AppWindow.SetIcon`.
+
+Setup creates one per-user Start menu link at `Programs\EveryoneSoftware\Services.lnk`, not a generic desktop or Start menu root link. Smoke preflight refuses any occupied launcher slot or existing app/legacy shortcut. Only the `Services.lnk` in Windows' Administrative Tools known folders targeting the actual system `services.msc` snap-in is exempted. The smoke records the link path, target, arguments and SHA-256 in `preflight-shortcuts.json`, checks that the system shortcut remains byte-identical, and independently verifies that the new link targets the isolated `current\Services.exe` and is gone after supported uninstall.
 
 Output in `dist/windows-build/releases/` includes:
 

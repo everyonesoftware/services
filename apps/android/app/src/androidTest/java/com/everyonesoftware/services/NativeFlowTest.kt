@@ -70,7 +70,7 @@ class NativeFlowTest {
    compose.waitUntil(30_000) { model().api==null }
    assertNull(model().snapshot)
    assertTrue(fixture.paths.none { it.endsWith("/update") || it=="/api/updates/check" })
-   assertTrue(fixture.failures.isEmpty())
+   assertTrue(fixture.failures.toString(), fixture.failures.isEmpty())
   }
  }
  @Test fun projectUpdateWaitsForFreshReviewAndSubmitsOnlyDisplayedTarget() {

@@ -33,7 +33,8 @@ try {
  if($metadata.ProductVersion -cne "$Version+$SourceCommit"){throw 'Built version/source metadata mismatch.'}
  dotnet tool restore
  if($LASTEXITCODE -ne 0){throw 'Pinned Velopack restore failed.'}
- dotnet tool run vpk -- pack --packId ServicesWindows --packVersion $Version --packDir $payload --mainExe Services.exe --channel win-x64 --icon (Join-Path $payload 'Assets/Services.ico') --outputDir $releases
+ # Velopack StartMenu uses the author folder; its defaults create generic desktop/root links.
+ dotnet tool run vpk -- pack --packId ServicesWindows --packTitle Services --packAuthors EveryoneSoftware --shortcuts StartMenu --packVersion $Version --packDir $payload --mainExe Services.exe --channel win-x64 --icon (Join-Path $payload 'Assets/Services.ico') --outputDir $releases
  if($LASTEXITCODE -ne 0){throw 'Velopack packaging failed.'}
  function Asset([string]$Name){$path=Join-Path $releases $Name;if(-not(Test-Path -LiteralPath $path -PathType Leaf)){throw "Missing asset: $Name"};return @{file=$Name;sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}}
  $installer=Asset 'ServicesWindows-win-x64-Setup.exe'
