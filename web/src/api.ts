@@ -1,4 +1,4 @@
-import type { Icon, IconList, IconTarget, ImageChangeRequest, Operation, ResolutionDecision, UpdateEvent } from './types.ts'
+import type { Icon, IconList, IconTarget, ImageChangeRequest, Operation, RegistryTagsResult, ResolutionDecision, UpdateEvent } from './types.ts'
 
 async function resolutionRequest<T>(path: string, body: unknown, read: (response: Response) => Promise<T>, fetcher: typeof fetch, timeoutMs: number): Promise<T> {
   const controller = new AbortController()
@@ -73,8 +73,6 @@ export async function acknowledgeOperation(id: string, fetcher: typeof fetch = f
   const response = await fetcher(`/api/operations/${encodeURIComponent(id)}/acknowledge`, { method: 'POST', signal: AbortSignal.timeout(15_000) })
   if (!response.ok) throw new Error((await response.text()).trim() || `Acknowledgement failed (${response.status})`)
 }
-
-export type RegistryTagsResult = { tags: string[]; complete: boolean; checkedAt: string }
 
 export class RegistryTagsError extends Error {
   readonly kind: 'stale' | 'transient'

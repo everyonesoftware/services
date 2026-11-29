@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -82,6 +83,9 @@ func main() {
 		log.Fatalf("Authentication startup failed: %v", err)
 	}
 	defer authentication.Close()
+	if err := handler.SetRegistryTagCache(filepath.Join(os.Getenv("SERVICES_DATA_DIR"), "registry-tags.json")); err != nil {
+		log.Printf("Could not restore registry tag cache: %v", err)
+	}
 	if err := configureIcons(handler); err != nil {
 		log.Printf("Custom icon editing disabled: %v", err)
 	}
@@ -101,7 +105,7 @@ func main() {
 		}
 	}
 	configureOperations(ctx, handler, socket)
-	go checker.Run(ctx, source)
+	go checker.Run(ctx, source, handler.PollRegistryTags)
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           handler,

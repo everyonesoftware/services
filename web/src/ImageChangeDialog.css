@@ -12,5 +12,5 @@
 .image-change-dialog .notice a, .image-change-accepted a { color: var(--teal); }
 .image-change-panel-action { margin: 4px 16px 16px; }
 .detail-image > .image-check-note { margin: 0 16px 12px; }
-.image-change-tag-status { display: block; margin-top: 4px; }
+
 .image-change-accepted { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

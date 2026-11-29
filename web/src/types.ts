@@ -13,6 +13,8 @@ export type ImagePublication = {
   publishedAt: string
 }
 
+export type RegistryTagsResult = { tags: string[]; complete: boolean; checkedAt: string }
+
 export type Container = {
   id: string
   name: string
@@ -21,6 +23,7 @@ export type Container = {
   image?: string
   imageId?: string
   localImageId?: string
+  registryTags?: RegistryTagsResult
   imageChangeAvailable?: boolean
   state: string
   health?: string

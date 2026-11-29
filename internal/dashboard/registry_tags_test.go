@@ -3,8 +3,11 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +16,119 @@ import (
 	"services/internal/dockerapi"
 	"services/internal/groups"
 )
+
+type registryTagsUpdateChecker struct{ fakeUpdateApplier }
+
+func (registryTagsUpdateChecker) CheckNow(context.Context, []groups.Container) error { return nil }
+
+type registryTagsSource struct{ fakeSource }
+
+func (s registryTagsSource) Containers() ([]groups.Container, error) {
+	return slices.Clone(s.containers), nil
+}
+
+func TestCheckUpdatesSavesMatchingRegistryTagsAcrossProjects(t *testing.T) {
+	sha := func(hex string) string { return "sha256:" + strings.Repeat(hex, 64) }
+	fixture := func(id, project, repository, digest string) groups.Container {
+		return groups.Container{ID: id, Name: id, Project: project, State: "running", Image: repository + ":latest", ImageID: sha("a"), RepoDigests: []string{repository + "@" + digest}}
+	}
+	alpha := fixture("alpha", "one", "ghcr.io/acme/alpha", sha("b"))
+	replica := alpha
+	replica.ID, replica.Name, replica.Project = "replica", "replica", "two"
+	beta := fixture("beta", "two", "ghcr.io/acme/beta", sha("c"))
+	private := fixture("private", "two", "ghcr.io/acme/private", sha("d"))
+	hub := fixture("hub", "two", "docker.io/acme/hub", sha("e"))
+	source := registryTagsSource{fakeSource{containers: []groups.Container{alpha, replica, beta, private, hub}}}
+	s := NewWithUpdates(source, registryTagsUpdateChecker{}, 1)
+	cache := filepath.Join(t.TempDir(), "registry-tags.json")
+	if err := s.SetRegistryTagCache(cache); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	var released atomic.Bool
+	t.Cleanup(func() {
+		if released.CompareAndSwap(false, true) {
+			close(release)
+		}
+	})
+	s.registryTagsLookup = func(_ context.Context, ref string, digests []string) ([]string, bool, error) {
+		calls.Add(1)
+		switch ref {
+		case alpha.Image:
+			close(started)
+			<-release
+			if len(digests) != 1 || digests[0] != sha("b") {
+				t.Errorf("wrong digest for alpha: %v", digests)
+			}
+			return []string{"alpha-release"}, true, nil
+		case beta.Image:
+			return []string{"beta-release"}, false, nil
+		case private.Image:
+			return nil, false, errors.New("private registry")
+		default:
+			t.Errorf("unexpected lookup: %s", ref)
+			return nil, false, errors.New("unexpected lookup")
+		}
+	}
+	request := func(s *Server, method, path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://localhost"+path, nil)
+		r.Header.Set("Origin", "http://localhost")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- request(s, http.MethodPost, "/api/updates/check") }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("registry tags were not scheduled")
+	}
+	select {
+	case w := <-done:
+		if w.Code != http.StatusNoContent {
+			t.Fatalf("optional tag lookup masked image checks: %d %s", w.Code, w.Body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("optional tag lookup blocked image check response")
+	}
+	released.Store(true)
+	close(release)
+	deadline := time.Now().Add(time.Second)
+	for !strings.Contains(request(s, http.MethodGet, "/api/projects").Body.String(), "alpha-release") && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("all-project check made %d lookups, want three distinct supported images", got)
+	}
+	if w := request(s, http.MethodGet, "/api/projects"); w.Code != 200 || strings.Count(w.Body.String(), "alpha-release") != 2 || strings.Count(w.Body.String(), "beta-release") != 1 {
+		t.Fatalf("saved tags not attached to eligible inventory: %d %s", w.Code, w.Body)
+	}
+	// A new server restores observations without a registry call. A changed
+	// repository digest must not inherit tags, even with the same image ID.
+	source.containers[0].RepoDigests = []string{"ghcr.io/acme/alpha@" + sha("f")}
+	reopened := New(source, 1)
+	if err := reopened.SetRegistryTagCache(cache); err != nil {
+		t.Fatal(err)
+	}
+	if w := request(reopened, http.MethodGet, "/api/projects"); w.Code != 200 || strings.Count(w.Body.String(), "alpha-release") != 1 || strings.Count(w.Body.String(), "beta-release") != 1 {
+		t.Fatalf("reopened cache did not honor the current digest identity: %d %s", w.Code, w.Body)
+	}
+	reopened.registryTagsLookup = func(_ context.Context, ref string, _ []string) ([]string, bool, error) {
+		if ref == beta.Image {
+			t.Error("a fresh saved result should not be rescanned by the background poll")
+		}
+		if ref == private.Image {
+			return nil, false, errors.New("private registry")
+		}
+		return []string{"new-alpha-release"}, true, nil
+	}
+	reopened.PollRegistryTags(t.Context())
+	if w := request(reopened, http.MethodGet, "/api/projects"); w.Code != 200 || strings.Count(w.Body.String(), "new-alpha-release") != 1 {
+		t.Fatalf("background poll did not save tags for a changed image: %d %s", w.Code, w.Body)
+	}
+}
 
 func TestRegistryTagsRefreshUsesRunningRepositoryDigest(t *testing.T) {
 	imageID := "sha256:" + strings.Repeat("a", 64)
@@ -52,6 +168,38 @@ func TestRegistryTagsRefreshUsesRunningRepositoryDigest(t *testing.T) {
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got.Tags) != 1 || got.Tags[0] != "1.2.3" || !got.Complete || got.CheckedAt == "" || calls != 1 {
 		t.Fatalf("refresh: %d %s (calls=%d)", w.Code, w.Body, calls)
+	}
+}
+
+func TestRegistryTagsPollPrioritizesUnattemptedImages(t *testing.T) {
+	var containers []groups.Container
+	for _, name := range []string{"first", "second", "third", "fourth"} {
+		repository := "ghcr.io/acme/" + name
+		containers = append(containers, groups.Container{
+			ID: name, Image: repository + ":latest", State: "running",
+			ImageID:     "sha256:" + strings.Repeat("a", 64),
+			RepoDigests: []string{repository + "@sha256:" + strings.Repeat("b", 64)},
+		})
+	}
+	s := New(fakeSource{containers: containers}, 1)
+	for _, pair := range [][]groups.Container{containers[:2], containers[2:]} {
+		ctx, cancel := context.WithCancel(t.Context())
+		var scans atomic.Int32
+		s.registryTagsLookup = func(_ context.Context, ref string, _ []string) ([]string, bool, error) {
+			if ref != pair[0].Image && ref != pair[1].Image {
+				t.Errorf("lookup %q, want one of %q and %q", ref, pair[0].Image, pair[1].Image)
+			}
+			if scans.Add(1) == 2 {
+				cancel()
+			}
+			<-ctx.Done()
+			return nil, false, ctx.Err()
+		}
+		s.PollRegistryTags(ctx)
+		cancel()
+		if scans.Load() != 2 {
+			t.Fatalf("scans = %d, want 2", scans.Load())
+		}
 	}
 }
 

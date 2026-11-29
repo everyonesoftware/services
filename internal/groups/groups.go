@@ -1,6 +1,9 @@
 package groups
 
-import "sort"
+import (
+	"sort"
+	"time"
+)
 
 // Status describes the aggregate state of a Compose project.
 type Status string
@@ -30,14 +33,22 @@ type ImagePublication struct {
 	PublishedAt        string   `json:"publishedAt"`
 }
 
-// Container is the Docker data needed for project health and image-update status.
 const (
 	PinnedComposeWorkingDirLabel = "io.services.image-change.working-dir"
 	PinnedComposeFilesLabel      = "io.services.image-change.config-files"
 	PinnedComposeImageLabel      = "io.services.image-change.configured-image"
 )
 
+// RegistryTags is an observation of tag pointers, not a local Docker tag list.
+type RegistryTags struct {
+	Tags      []string  `json:"tags"`
+	Complete  bool      `json:"complete"`
+	CheckedAt time.Time `json:"checkedAt"`
+}
+
+// Container is the Docker data needed for project health and image-update status.
 type Container struct {
+	RegistryTags        *RegistryTags     `json:"registryTags,omitempty"`
 	UpdatePublication   *ImagePublication `json:"updatePublication,omitempty"`
 	UpdateStatus        string            `json:"updateStatus,omitempty"`
 	UpdateError         string            `json:"updateError,omitempty"`

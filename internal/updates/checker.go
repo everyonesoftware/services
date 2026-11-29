@@ -230,7 +230,7 @@ func (c *Checker) CheckNow(ctx context.Context, containers []groups.Container) e
 	return firstErr
 }
 
-func (c *Checker) Run(ctx context.Context, source ContainerSource) {
+func (c *Checker) Run(ctx context.Context, source ContainerSource, onPoll func(context.Context)) {
 	poll := func() {
 		containers, err := source.Containers()
 		if err != nil {
@@ -238,6 +238,9 @@ func (c *Checker) Run(ctx context.Context, source ContainerSource) {
 			return
 		}
 		c.Apply(containers)
+		if onPoll != nil {
+			go onPoll(ctx)
+		}
 	}
 	poll()
 	ticker := time.NewTicker(c.retryInterval)

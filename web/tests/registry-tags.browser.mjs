@@ -14,7 +14,8 @@ const server = await preview({
   } }],
 })
 const origin = new URL(server.resolvedUrls.local[0]).origin
-const container = { id: 'fixture/id', name: 'alpha-web-1', project: 'alpha', service: 'web', image: 'ghcr.io/acme/web:stable', imageId: `sha256:${'a'.repeat(64)}`, state: 'running', health: 'healthy', imageChangeAvailable: true }
+const imageId = `sha256:${'a'.repeat(64)}`
+const container = { id: 'fixture/id', name: 'alpha-web-1', project: 'alpha', service: 'web', image: 'ghcr.io/acme/web:stable', imageId, localImageId: imageId, currentDigest: imageId, state: 'running', health: 'healthy', imageChangeAvailable: true }
 const routePath = '/api/containers/fixture%2Fid/registry-tags'
 const checkedAt = '2026-10-01T14:15:16Z'
 const launch = process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}
@@ -27,10 +28,11 @@ try {
     const requests = [], errors = []
     page.on('pageerror', error => errors.push(error.message))
     await page.context().addCookies([{ url: origin, name: 'fixture_session', value: 'registry-tags' }])
-    let observation = container, operations = [], reply = { tags: ['stable', 'v1.2.3'], complete: true, checkedAt }, status = 200
+    let observation = { ...container, registryTags: { tags: ['saved-tag'], complete: true, checkedAt } }, operations = [], reply = { tags: ['stable', 'v1.2.3'], complete: true, checkedAt }, status = 200
     let release
     let hold = new Promise(resolve => { release = resolve })
     let inventoryHold
+    let updateChecks = 0
     apiFixture = async (req, res) => {
       const path = new URL(req.originalUrl, origin).pathname
       const send = (json, status = 200) => {
@@ -38,12 +40,20 @@ try {
         res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
         res.end(JSON.stringify(json))
       }
+      if (req.method === 'POST' && path === '/api/updates/check') {
+        updateChecks++
+        observation = { ...observation, registryTags: { tags: ['from-all-projects'], complete: true, checkedAt } }
+        res.writeHead(204).end()
+        return
+      }
       if (req.method !== 'GET' || path.endsWith('/registry-tags')) {
-        const json = reply, responseStatus = status, pending = hold
+        const responseStatus = status, pending = hold
+        const json = responseStatus === 200 && requests.length > 0 ? { ...reply, checkedAt: new Date(Date.parse(checkedAt) + requests.length * 1_000).toISOString() } : reply
         const chunks = []
         for await (const chunk of req) chunks.push(chunk)
         requests.push({ path, method: req.method, body: chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null, headers: req.headers })
         await pending
+        if (!res.destroyed && responseStatus === 200 && observation && path === routePath) observation = { ...observation, registryTags: json }
         return send(json, responseStatus)
       }
       const fixtures = {
@@ -62,6 +72,11 @@ try {
       await page.goto(`${origin}/#service/alpha/alpha-web-1`)
       const panel = page.getByRole('region', { name: 'Image', exact: true })
       await panel.getByRole('button', { name: 'Change image…', exact: true }).waitFor()
+      await panel.getByText('saved-tag', { exact: true }).waitFor()
+      const runningImage = panel.locator('dt').getByText('Running image', { exact: true }).locator('..')
+      assert.ok(await runningImage.getByText('saved-tag', { exact: true }).isVisible(), 'Saved tags appear inside the Running image row')
+      assert.deepEqual(await panel.locator('dt').allTextContents(), ['Configured image', 'Running image', 'Update status', 'Image checked'])
+      assert.equal(await panel.getByText(imageId, { exact: true }).count(), 1, 'The running digest is displayed only once')
       assert.deepEqual(requests, [], 'Opening the Image panel does not query registry tags')
       const refresh = panel.getByRole('button', { name: 'Refresh registry tags', exact: true })
       await refresh.waitFor()
@@ -122,7 +137,7 @@ try {
       reply = { tags: ['before-conflict'], complete: true, checkedAt }
       await refresh.click()
       const updatedDigest = `sha256:${'d'.repeat(64)}`
-      await assertStale(409, { ...container, currentDigest: updatedDigest }, panel.getByText('before-conflict', { exact: true }), panel.getByText(updatedDigest, { exact: true }))
+      await assertStale(409, { ...container, imageId: updatedDigest }, panel.getByText('before-conflict', { exact: true }), panel.getByText(updatedDigest, { exact: true }))
 
       status = 200
       reply = { tags: [], complete: false, checkedAt }
@@ -162,7 +177,8 @@ try {
       await panel.waitFor({ state: 'detached' })
       await page.getByRole('tab', { name: 'Overview', exact: true }).click()
       await refresh.waitFor()
-      assert.equal(await panel.locator('time').count(), 0, 'Leaving Overview resets the last result')
+      await noMatches.waitFor()
+      assert.equal(await panel.locator('time').count(), 1, 'The saved check survives leaving Overview')
 
       reply = { tags: ['never-show'], complete: true, checkedAt }
       const holdNext = () => {
@@ -187,14 +203,14 @@ try {
             await panel.waitFor({ state: 'detached' })
             await page.getByRole('link', { name: /alpha-web-1/i }).click()
           } else {
-            observation = change === 'running image' ? { ...observation, imageId: `sha256:${'b'.repeat(64)}` } : { ...observation, image: 'ghcr.io/acme/web:latest' }
+            observation = change === 'running image' ? { ...observation, registryTags: undefined, imageId: `sha256:${'b'.repeat(64)}` } : { ...observation, registryTags: undefined, image: 'ghcr.io/acme/web:latest' }
             operations = [{ id: change, project: 'alpha', action: 'update', state: 'complete', messages: [] }]
             await panel.getByText(change === 'running image' ? observation.imageId : observation.image, { exact: true }).waitFor()
           }
           assert.match((await aborted).failure().errorText, /aborted/i)
           await refresh.waitFor()
           assert.ok(await refresh.isEnabled())
-          assert.equal(await panel.locator('time').count(), 0)
+          assert.equal(await panel.locator('time').count(), change === 'navigation' ? 1 : 0)
           assert.equal(await panel.getByText('never-show', { exact: true }).count(), 0)
         } finally { releaseResponse(); hold = false }
       }
@@ -216,6 +232,15 @@ try {
       await refresh.waitFor()
       const newRequestCount = requests.length
       assert.equal(newRequestCount, 15, 'Reloading and viewing unsupported images never calls the registry endpoint')
+      await page.goto(`${origin}/#monitor`)
+      await page.getByRole('button', { name: 'Check for updates', exact: true }).click()
+      await page.getByText('Image check complete.', { exact: true }).waitFor()
+      await page.goto(`${origin}/#service/alpha/alpha-web-1`)
+      await panel.getByText('from-all-projects', { exact: true }).waitFor()
+      await page.reload()
+      await panel.getByText('from-all-projects', { exact: true }).waitFor()
+      assert.equal(updateChecks, 1)
+      assert.equal(requests.length, newRequestCount, 'Global check and reload do not need container refresh requests')
       status = 401
       await refresh.click()
       await panel.waitFor({ state: 'detached' })

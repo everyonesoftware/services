@@ -72,6 +72,10 @@ type Server struct {
 	updates                         UpdateApplier
 	registryTagsLookup              func(context.Context, string, []string) ([]string, bool, error)
 	registryTagRequests             chan struct{}
+	registryTagSweep                chan struct{}
+	registryTagQueue                chan struct{}
+	registryTagAttempts             map[string]time.Time // Owned by the sweep gate.
+	registryTagCache                registryTagCache
 	updater                         ServiceUpdater
 	allowedHosts                    map[string]struct{}
 	publicOrigin                    *originAuthority
@@ -119,7 +123,9 @@ func newWithActionsAndOrigin(source ContainerSource, updateApplier UpdateApplier
 	}
 	s := &Server{source: source, updates: updateApplier, updater: updater, allowedHosts: allowed, publicOrigin: publicOrigin, version: version, mux: http.NewServeMux()}
 	s.registryTagsLookup = updates.NewRegistryClient(nil).MatchingGHCRTags
-	s.registryTagRequests = make(chan struct{}, 2)
+	s.registryTagRequests = make(chan struct{}, 3)
+	s.registryTagSweep = make(chan struct{}, 1)
+	s.registryTagQueue = make(chan struct{}, 1)
 	s.registerPublisherRoutes()
 	s.mux.HandleFunc("GET /api/icons", s.listIcons)
 	s.mux.HandleFunc("PUT /api/icons", s.putIcon)
@@ -195,6 +201,7 @@ func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
+	s.queueRegistryTags(r.Context())
 	if err := checker.CheckNow(ctx, containers); err != nil {
 		http.Error(w, "One or more registry checks failed", http.StatusBadGateway)
 		return
@@ -230,6 +237,7 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 	if s.updates != nil {
 		s.updates.Apply(containers)
 	}
+	s.attachRegistryTags(containers)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(struct {
 		Projects []groups.Project `json:"projects"`

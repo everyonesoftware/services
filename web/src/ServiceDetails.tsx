@@ -1,14 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { refreshRegistryTags, RegistryTagsError } from './api.ts'
-import type { RegistryTagsResult } from './api.ts'
 import { Breadcrumb } from './Breadcrumb.tsx'
 import { ContainerArtwork, ProjectArtwork, ProjectUpdateButton, StatusBadge } from './ProjectGroup.tsx'
 import type { ProjectGroupProps } from './ProjectGroup.tsx'
 import { PublicationDetails } from './PublicationDetails.tsx'
 import { availableServices, canUpdateProject, containerStatus, isSnoozed, projectHealthStatus, recentEvents, statusSeverity } from './monitor.ts'
 import { serviceHref } from './navigation.ts'
-import type { Container, MonitorEvent, Project } from './types.ts'
+import type { Container, MonitorEvent, Project, RegistryTagsResult } from './types.ts'
 import './ServiceDetails.css'
 import { LogsDetailTabs } from './Logs.tsx'
 import { PublisherLinks } from './PublisherReconciliation.tsx'
@@ -20,8 +19,9 @@ const dateLabel = (value?: string) => value && Number.isFinite(Date.parse(value)
 const currentContainer = (project: Project, container: Container): Container => project.updateState === 'refreshing' ? { ...container, updateAvailable: false, updatePublication: undefined, updateStatus: undefined, updateError: undefined, updateCheckedAt: undefined, proposedDigest: undefined } : container
 const observedStatus = (container: Container) => containerStatus(container) === 'missing' && isSnoozed(container.monitorSnoozedUntil) ? 'Missing · Snoozed' : containerStatus(container)
 
-function RegistryTags({ id, reference, runningImageId, onRefreshInventory }: { id: string; reference: string; runningImageId: string; onRefreshInventory: () => void }) {
-  const [result, setResult] = useState<RegistryTagsResult | null>(null)
+function RegistryTags({ id, reference, runningImageId, saved, onRefreshInventory }: { id: string; reference: string; runningImageId: string; saved?: RegistryTagsResult; onRefreshInventory: () => void }) {
+  const [discardedAt, setDiscardedAt] = useState<string>()
+  const result = discardedAt === saved?.checkedAt ? undefined : saved
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const request = useRef<AbortController | null>(null)
@@ -34,12 +34,12 @@ function RegistryTags({ id, reference, runningImageId, onRefreshInventory }: { i
     setPending(true)
     setError('')
     try {
-      const next = await refreshRegistryTags(id, reference, runningImageId, controller.signal)
-      if (!controller.signal.aborted) setResult(next)
+      await refreshRegistryTags(id, reference, runningImageId, controller.signal)
+      if (!controller.signal.aborted) onRefreshInventory()
     } catch (cause) {
       if (!controller.signal.aborted) {
         const kind = cause instanceof RegistryTagsError ? cause.kind : undefined
-        if (kind !== 'transient') setResult(null)
+        if (kind !== 'transient') setDiscardedAt(saved?.checkedAt)
         setError(cause instanceof Error ? cause.message : 'Registry tags could not be refreshed.')
         if (kind === 'stale') onRefreshInventory()
       }
@@ -50,7 +50,6 @@ function RegistryTags({ id, reference, runningImageId, onRefreshInventory }: { i
   }
 
   return <div className="registry-tags">
-    <button type="button" className="button secondary" disabled={pending} onClick={() => void refresh()}>Refresh registry tags</button>
     {error && <p className="notice danger" role="alert">{error}</p>}
     <div role="status">
       {pending && <p>Refreshing registry tags…</p>}
@@ -61,6 +60,7 @@ function RegistryTags({ id, reference, runningImageId, onRefreshInventory }: { i
       </>}
     </div>
     {result && result.tags.length > 0 && <ul aria-label="Matching registry tags">{result.tags.map(tag => <li key={tag}><code>{tag}</code></li>)}</ul>}
+    <button type="button" className="button secondary" disabled={pending} onClick={() => void refresh()}>Refresh registry tags</button>
   </div>
 }
 
@@ -130,9 +130,11 @@ export function ContainerDetail({ container: rawContainer, onRefreshInventory, .
         <div className="detail-panel detail-image">
           <dl className="detail-facts">
             <Fact label="Configured image"><code>{container.image || 'Not reported'}</code></Fact>
-            <Fact label="Running image"><code>{container.imageId || 'Not reported'}</code></Fact>
-            <Fact label="Local copy of configured tag"><code>{container.localImageId || 'Not reported'}</code>{container.localImageId && container.imageId && <span className="image-change-tag-status"><StatusBadge status={container.localImageId === container.imageId ? 'Running' : 'Not running'} /></span>}</Fact>
-            <Fact label="Current digest"><code>{container.currentDigest || 'Not reported'}</code></Fact>
+            <Fact label="Running image">
+              <code>{container.imageId || 'Not reported'}</code>
+              {container.state === 'running' && container.monitorStatus !== 'missing' && container.id && container.image && /^ghcr\.io\/[^@]+$/i.test(container.image) && container.imageId && /^sha256:[a-f0-9]{64}$/.test(container.imageId) &&
+                <RegistryTags key={JSON.stringify([container.image, container.imageId])} id={container.id} reference={container.image} runningImageId={container.imageId} saved={container.registryTags} onRefreshInventory={onRefreshInventory} />}
+            </Fact>
             <Fact label="Update status">{project.updateState === 'refreshing' ? 'Refreshing' : !container.currentDigest && (container.imageId || container.updateStatus === 'unknown') ? 'Registry comparison is unknown' : container.updateStatus || (container.updateAvailable ? 'New image available' : 'No update reported')}</Fact>
             <Fact label="Image checked">{dateLabel(container.updateCheckedAt)}</Fact>
           </dl>
@@ -140,8 +142,6 @@ export function ContainerDetail({ container: rawContainer, onRefreshInventory, .
           <PublicationDetails containers={[container]} />
           {container.updateError && <p className="notice danger">Image check: {container.updateError}</p>}
           {canChangeImage(project, container) && props.onChangeImage && <button className="button primary image-change-panel-action" type="button" disabled={!!project.updateState || props.actionsDisabled || props.imageChangeDisabled} onClick={event => props.onChangeImage?.(container, event.currentTarget)}>Change image…</button>}
-          {container.state === 'running' && container.monitorStatus !== 'missing' && container.id && container.image && /^ghcr\.io\/[^@]+$/i.test(container.image) && container.imageId && /^sha256:[a-f0-9]{64}$/.test(container.imageId) &&
-            <RegistryTags key={JSON.stringify([container.image, container.imageId])} id={container.id} reference={container.image} runningImageId={container.imageId} onRefreshInventory={onRefreshInventory} />}
         </div>
         {container.updateAvailable && !project.updateState && <div className="detail-update-callout"><strong>Review this update through the collected service</strong><p>Affected containers are recreated together through Docker Compose.</p><ProjectUpdateButton {...props} /></div>}
       </section>

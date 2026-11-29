@@ -188,9 +188,9 @@ export default function App({ activePage = 'monitor', user, onAccounts, onPublis
     if (checkLock.current) return
     checkLock.current = true
     setChecking(true); setNotice(null)
-    try { await checkForUpdates(); setNotice({ text: 'Image check complete.', error: false }); projectsRequest.refresh() }
+    try { await checkForUpdates(); setNotice({ text: 'Image check complete.', error: false }) }
     catch (cause) { setNotice({ text: errorMessage(cause), error: true }) }
-    finally { checkLock.current = false; setChecking(false) }
+    finally { projectsRequest.refresh(); checkLock.current = false; setChecking(false) }
   }
 
   const feedback = <>
