@@ -5,10 +5,16 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { github, verifiedPublications } from './native-release.mjs';
 export const components = ['android', 'windows', 'server'];
+const releaseScript = 'scripts/native-release.mjs';
+// The last pre-split publications used the same packaging code with an inline
+// GitHub adapter. Exempt only this exact before/after pair, never arbitrary
+// edits to the shared packaging and validation script.
+const inlineReleaseEntry = `100644 blob ea505d346f9e6142968a51562f30c33b6b9c5542\t${releaseScript}`;
+const splitReleaseEntry = `100644 blob 3c1532ede366c3841395cb8c722d1677dcc4ad37\t${releaseScript}`;
 export function affectedComponents(paths) {
   const selected = new Set();
   for (const path of paths) {
-    if (/^(?:docs\/|README\.md$|AGENTS\.md$|scripts\/current-downloads(?:\.test)?\.mjs$)/.test(path)) continue;
+    if (/^(?:docs\/|README\.md$|AGENTS\.md$|scripts\/(?:current-downloads(?:\.test)?|release-transport|native-selection(?:\.test)?|native-release\.test)\.mjs$)/.test(path)) continue;
     if (path.startsWith('apps/android/')) selected.add('android');
     else if (path.startsWith('apps/windows/')) selected.add('windows');
     else if (/^(?:internal\/|cmd\/|web\/|Dockerfile$|\.dockerignore$|go\.(?:mod|sum)$|scripts\/(?:publish|publisher)-)/.test(path)) selected.add('server');
@@ -29,7 +35,11 @@ export function decideFromBaseline({root = '.', component, baseline}) {
     throw new Error('Published source diverges from HEAD');
   }
   const paths = execFileSync('git',['-C',root,'diff','--name-only','-z','--no-renames',baseline,head,'--'],{encoding:'utf8'}).split('\0').filter(Boolean);
-  return {build:affectedComponents(paths).includes(component),head,baseline,paths};
+  const transportSplit = paths.includes(releaseScript) &&
+    git('ls-tree',baseline,'--',releaseScript)===inlineReleaseEntry &&
+    git('ls-tree',head,'--',releaseScript)===splitReleaseEntry;
+  const buildInputs = transportSplit ? paths.filter(path=>path!==releaseScript) : paths;
+  return {build:affectedComponents(buildInputs).includes(component),head,baseline,paths};
 }
 export function selectComponents({baselines,target='auto',decide=decideFromBaseline,root='.'}) {
  if(!['auto','all','maintenance',...components].includes(target))throw Error('Invalid target');

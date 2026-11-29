@@ -48,6 +48,10 @@ test('download-only exemptions do not swallow unknown inputs sharing their prefi
  }
  assert.deepEqual(affectedComponents(['scripts/current-downloads.mjs','scripts/current-downloads.test.mjs']),[]);
 });
+test('release transport and selector changes do not select binaries',()=>{
+ assert.deepEqual(affectedComponents(['scripts/release-transport.mjs','scripts/native-release.test.mjs','scripts/native-selection.mjs','scripts/native-selection.test.mjs']),[]);
+ assert.deepEqual(affectedComponents(['scripts/release-transport-runtime.mjs']),['android','windows','server']);
+});
 test('real Git selection keeps first manual platform independent and shared workflow edits fail closed',()=>{
  const root=mkdtempSync(join(process.env.TMPDIR||tmpdir(),'services-shared-inputs-'));
  const git=(...args)=>execFileSync('git',['-C',root,...args],{encoding:'utf8'}).trim();
@@ -56,7 +60,7 @@ test('real Git selection keeps first manual platform independent and shared work
   git('init','-q');git('config','user.email','test@example.invalid');git('config','user.name','Fixture');
   const base=commit('README.md','initial');
   for(const target of ['android','windows','server'])assert.deepEqual(selectComponents({root,baselines:{android:null,windows:null,server:null},target}),{android:target==='android',windows:target==='windows',server:target==='server'});
-  for(const path of ['.github/workflows/verify-and-publish.yml','scripts/native-selection.mjs','scripts/native-release.mjs','unknown-input.lock']) {
+  for(const path of ['.github/workflows/verify-and-publish.yml','scripts/native-release.mjs','unknown-input.lock']) {
    const before=git('rev-parse','HEAD');
    commit(path,'shared source change');
    assert.deepEqual(selectComponents({root,baselines:{android:before,windows:before,server:before}}),{android:true,windows:true,server:true},path);
