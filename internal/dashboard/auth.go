@@ -223,12 +223,12 @@ func (s *Server) authSetup(w http.ResponseWriter, r *http.Request) {
 		authFailure(w, err)
 		return
 	}
-	user, token, err := s.authStore.Login(input.Username, input.Password)
+	user, token, expiry, err := s.authStore.LoginWithExpiry(input.Username, input.Password)
 	if err != nil {
 		authFailure(w, err)
 		return
 	}
-	s.sessionCookie(w, r, token, 12*60*60)
+	s.sessionCookie(w, r, token, expiry)
 	log.Printf("audit action=bootstrap user=%s", user.ID)
 	authJSON(w, http.StatusCreated, map[string]any{"user": user})
 }
@@ -248,23 +248,25 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.authAttempts.release()
-	user, token, err := s.authStore.Login(input.Username, input.Password)
+	user, token, expiry, err := s.authStore.LoginWithExpiry(input.Username, input.Password)
 	if err != nil {
 		authFailure(w, err)
 		return
 	}
-	s.sessionCookie(w, r, token, 12*60*60)
+	s.sessionCookie(w, r, token, expiry)
 	log.Printf("audit action=login user=%s", user.ID)
 	authJSON(w, http.StatusOK, map[string]any{"user": user})
 }
 
-func (s *Server) sessionCookie(w http.ResponseWriter, r *http.Request, token string, maxAge int) {
+func (s *Server) sessionCookie(w http.ResponseWriter, r *http.Request, token string, expiry time.Time) {
 	secure := r.TLS != nil || (s.publicOrigin != nil && s.publicOrigin.scheme == "https")
-	cookie := &http.Cookie{Name: sessionCookieName, Value: token, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: maxAge}
-	if maxAge > 0 {
-		cookie.Expires = time.Now().Add(time.Duration(maxAge) * time.Second)
-	} else {
-		cookie.Expires = time.Unix(1, 0)
+	cookie := &http.Cookie{Name: sessionCookieName, Path: "/", HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode, MaxAge: -1, Expires: time.Unix(1, 0)}
+	if !expiry.IsZero() {
+		if remaining := expiry.Unix() - time.Now().Unix(); remaining > 0 {
+			cookie.Value = token
+			cookie.Expires = expiry
+			cookie.MaxAge = int(remaining)
+		}
 	}
 	http.SetCookie(w, cookie)
 }
@@ -278,7 +280,7 @@ func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
 		authFailure(w, err)
 		return
 	}
-	s.sessionCookie(w, r, "", -1)
+	s.sessionCookie(w, r, "", time.Time{})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -329,7 +331,7 @@ func (s *Server) authPassword(w http.ResponseWriter, r *http.Request) {
 		authFailure(w, err)
 		return
 	}
-	s.sessionCookie(w, r, "", -1)
+	s.sessionCookie(w, r, "", time.Time{})
 	w.WriteHeader(http.StatusNoContent)
 }
 func (s *Server) authKeys(w http.ResponseWriter, _ *http.Request) {
