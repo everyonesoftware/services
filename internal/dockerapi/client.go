@@ -82,6 +82,18 @@ func (c *Client) Containers() ([]groups.Container, error) {
 
 // ContainersContext bounds a complete refresh, including all inspect requests.
 func (c *Client) ContainersContext(ctx context.Context) ([]groups.Container, error) {
+	return c.containersContext(ctx, "")
+}
+
+// ProjectContainersContext reads all states of one exact Compose project.
+func (c *Client) ProjectContainersContext(ctx context.Context, project string) ([]groups.Container, error) {
+	if project == "" {
+		return nil, fmt.Errorf("Compose project is required")
+	}
+	return c.containersContext(ctx, project)
+}
+
+func (c *Client) containersContext(ctx context.Context, project string) ([]groups.Container, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var version engineVersion
@@ -92,8 +104,16 @@ func (c *Client) ContainersContext(ctx context.Context) ([]groups.Container, err
 		return nil, fmt.Errorf("Docker Engine did not report an API version")
 	}
 	prefix := "/v" + version.APIVersion
+	query := "all=1"
+	if project != "" {
+		filters, err := json.Marshal(map[string][]string{"label": {composeProjectLabel + "=" + project}})
+		if err != nil {
+			return nil, fmt.Errorf("encode Docker project filter: %w", err)
+		}
+		query += "&filters=" + url.QueryEscape(string(filters))
+	}
 	var summaries []containerSummary
-	if err := c.get(ctx, prefix+"/containers/json?all=1", &summaries); err != nil {
+	if err := c.get(ctx, prefix+"/containers/json?"+query, &summaries); err != nil {
 		return nil, fmt.Errorf("list Docker containers: %w", err)
 	}
 	var images []imageSummary
@@ -121,6 +141,9 @@ func (c *Client) ContainersContext(ctx context.Context) ([]groups.Container, err
 	}
 	containers := make([]groups.Container, 0, len(summaries))
 	for _, summary := range summaries {
+		if project != "" && summary.Labels[composeProjectLabel] != project {
+			continue
+		}
 		// Temporary executors are represented by their durable operations, not as
 		// application failures when a completed helper exits.
 		if summary.Labels["io.services.worker"] == "true" {

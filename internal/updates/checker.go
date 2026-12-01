@@ -15,6 +15,7 @@ import (
 
 const maxBackgroundRegistryWorkers = 4
 const maxBackgroundRegistryQueue = 64
+const maxProjectReviewLookups = 4
 
 const defaultPollInterval = 6 * time.Hour
 const defaultFailureRetryInterval = 15 * time.Minute
@@ -51,6 +52,7 @@ type Checker struct {
 	queue            []backgroundCheck
 	workers          int
 	nextCheck        uint64
+	reviewSlots      chan struct{}
 }
 
 func NewChecker(registry Registry, interval time.Duration) *Checker {
@@ -73,6 +75,7 @@ func newChecker(registry Registry, interval, retryInterval time.Duration) *Check
 		retryInterval: retryInterval,
 		results:       make(map[string]cachedResult),
 		pending:       make(map[backgroundKey]struct{}),
+		reviewSlots:   make(chan struct{}, maxProjectReviewLookups),
 	}
 }
 
@@ -236,6 +239,16 @@ func (c *Checker) apply(containers []groups.Container, schedule bool) {
 // It annotates containers only after validating every outcome together against
 // one snapshot. The caller must consume this slice without a second cache read.
 func (c *Checker) CheckNow(ctx context.Context, containers []groups.Container) error {
+	return c.checkBatch(ctx, containers, c.completeSerial)
+}
+
+// CheckProjectReview uses bounded concurrent lookups for interactive reviews.
+// It keeps the same reservation and final snapshot checks as CheckNow.
+func (c *Checker) CheckProjectReview(ctx context.Context, containers []groups.Container) error {
+	return c.checkBatch(ctx, containers, c.completeProjectReview)
+}
+
+func (c *Checker) checkBatch(ctx context.Context, containers []groups.Container, complete func(context.Context, []registryReservation) error) error {
 	refs := make([]imageReference, 0)
 	seen := make(map[string]struct{})
 	for _, container := range containers {
@@ -253,6 +266,13 @@ func (c *Checker) CheckNow(ctx context.Context, containers []groups.Container) e
 	if err != nil {
 		return err
 	}
+	if err := complete(ctx, reservations); err != nil {
+		return err
+	}
+	return c.reviewSnapshot(ctx, containers, reservations)
+}
+
+func (c *Checker) completeSerial(ctx context.Context, reservations []registryReservation) error {
 	var firstErr error
 	for _, check := range reservations {
 		// Do not spend an independent SQLite completion grace period on
@@ -264,10 +284,63 @@ func (c *Checker) CheckNow(ctx context.Context, containers []groups.Container) e
 			firstErr = err
 		}
 	}
-	if firstErr != nil {
-		return firstErr
+	return firstErr
+}
+
+func (c *Checker) completeProjectReview(ctx context.Context, reservations []registryReservation) error {
+	lookup, stopLookups := context.WithCancelCause(ctx)
+	defer stopLookups(nil)
+	// Caller cancellation still allows already-started checks to record a
+	// failure. A storage failure stops both lookups and further writes.
+	persist, stopWrites := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopWrites()
+	storageFailed := func(err error) {
+		stopLookups(err)
+		stopWrites()
 	}
-	return c.reviewSnapshot(ctx, containers, reservations)
+	var workers sync.WaitGroup
+	jobs := make(chan int)
+	results := make([]error, len(reservations))
+	for range min(maxProjectReviewLookups, len(reservations)) {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for i := range jobs {
+				// Share capacity across concurrent review requests, not just tags
+				// in this project. Keep it through the durable completion write.
+				select {
+				case c.reviewSlots <- struct{}{}:
+				case <-lookup.Done():
+					return
+				}
+				if lookup.Err() != nil {
+					<-c.reviewSlots
+					return
+				}
+				results[i] = c.completeWithPersistence(lookup, reservations[i], persist, storageFailed)
+				<-c.reviewSlots
+			}
+		}()
+	}
+dispatch:
+	for i := range reservations {
+		select {
+		case jobs <- i:
+		case <-lookup.Done():
+			break dispatch
+		}
+	}
+	close(jobs)
+	workers.Wait()
+	if err := context.Cause(lookup); err != nil {
+		return err
+	}
+	for _, err := range results {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *Checker) reviewSnapshot(ctx context.Context, containers []groups.Container, checks []registryReservation) error {
@@ -411,11 +484,14 @@ func (c *Checker) reserve(ctx context.Context, refs []imageReference, expected *
 }
 
 func (c *Checker) complete(ctx context.Context, check registryReservation) error {
-	var digest string
-	err := ctx.Err()
-	if err == nil {
-		digest, err = c.registry.ManifestDigest(ctx, check.ref.key())
+	return c.completeWithPersistence(ctx, check, context.WithoutCancel(ctx), nil)
+}
+
+func (c *Checker) completeWithPersistence(ctx context.Context, check registryReservation, persist context.Context, storageFailed func(error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	digest, err := c.registry.ManifestDigest(ctx, check.ref.key())
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -432,11 +508,20 @@ func (c *Checker) complete(ctx context.Context, check registryReservation) error
 		return errCheckSuperseded
 	}
 	if check.store != nil {
-		// Persist failures even when the lookup exhausted its request context.
-		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		if err := persist.Err(); err != nil {
+			return err
+		}
+		persistCtx, cancel := context.WithTimeout(persist, 5*time.Second)
 		defer cancel()
-		committed, writeErr := check.store.finishRegistryCheck(persistCtx, check.ref, check.token, check.publicationID, digest, completedAt)
+		db := check.store.db
+		if storageFailed != nil {
+			db = check.store.reviewDB
+		}
+		committed, writeErr := finishRegistryCheck(persistCtx, db, check.ref, check.token, check.publicationID, digest, completedAt)
 		if writeErr != nil {
+			if storageFailed != nil {
+				storageFailed(writeErr)
+			}
 			return writeErr
 		}
 		if !committed {

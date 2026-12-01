@@ -40,7 +40,10 @@ const maxPublicationEvents = 1024
 
 // PublicationStore owns a dedicated publications.db, never the operations schema.
 // Every accepted event (including its receipt time) and all tags commit atomically.
-type PublicationStore struct{ db *sql.DB }
+type PublicationStore struct {
+	db       *sql.DB
+	reviewDB *sql.DB // Short SQLite busy waits for interactive completion writes only.
+}
 type storedPublication struct {
 	ID          int64
 	Publication groups.ImagePublication
@@ -98,9 +101,18 @@ func OpenPublicationStore(path string) (*PublicationStore, error) {
 	if err = s.initVerifiedPublicationTags(); err != nil {
 		return fail(err)
 	}
+	// A SQLite busy handler can outlast a query context. Use a separate,
+	// lazily opened pool so interactive completions cannot stack the normal
+	// writer's five-second lock waits under the checker mutex.
+	u.RawQuery = url.Values{"_pragma": {"busy_timeout(250)", "synchronous(FULL)", "foreign_keys(1)"}}.Encode()
+	s.reviewDB, err = sql.Open("sqlite", u.String())
+	if err != nil {
+		return fail(err)
+	}
+	s.reviewDB.SetMaxOpenConns(1)
 	return s, nil
 }
-func (s *PublicationStore) Close() error { return s.db.Close() }
+func (s *PublicationStore) Close() error { return errors.Join(s.reviewDB.Close(), s.db.Close()) }
 
 func (s *PublicationStore) accept(ctx context.Context, p groups.ImagePublication) (string, error) {
 	if err := ValidatePublication(p); err != nil {

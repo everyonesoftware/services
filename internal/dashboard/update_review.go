@@ -28,26 +28,30 @@ func (s *Server) reviewProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	containers, err := s.liveRegistryTagContainers(ctx)
+	members, err := s.liveProjectReviewContainers(ctx, project)
 	if err != nil {
 		http.Error(w, "Docker engine unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	members := groups.UpdateProjectInventory(containers, project)
 	if len(members) == 0 {
 		http.Error(w, "Project not found", http.StatusNotFound)
 		return
 	}
-	if err := checker.CheckNow(ctx, members); err != nil {
+	check := checker.CheckNow
+	if interactive, ok := checker.(interface {
+		CheckProjectReview(context.Context, []groups.Container) error
+	}); ok {
+		check = interactive.CheckProjectReview
+	}
+	if err := check(ctx, members); err != nil {
 		http.Error(w, "Couldn’t verify the configured images with the registry", http.StatusBadGateway)
 		return
 	}
-	containers, err = s.liveRegistryTagContainers(ctx)
+	fresh, err := s.liveProjectReviewContainers(ctx, project)
 	if err != nil {
 		http.Error(w, "Docker engine unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	fresh := groups.UpdateProjectInventory(containers, project)
 	if !groups.SameUpdateInventory(members, fresh) {
 		http.Error(w, "Docker inventory changed during the check; review again", http.StatusConflict)
 		return
@@ -66,6 +70,19 @@ func (s *Server) reviewProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	writeOperationJSON(w, http.StatusOK, struct {
 		Project groups.Project `json:"project"`
 	}{Project: projects[0]})
+}
+
+func (s *Server) liveProjectReviewContainers(ctx context.Context, project string) ([]groups.Container, error) {
+	var containers []groups.Container
+	var err error
+	if live, ok := s.actionSource.(interface {
+		ProjectContainersContext(context.Context, string) ([]groups.Container, error)
+	}); ok {
+		containers, err = live.ProjectContainersContext(ctx, project)
+	} else {
+		containers, err = s.liveRegistryTagContainers(ctx)
+	}
+	return groups.UpdateProjectInventory(containers, project), err
 }
 
 func readUpdateTargets(w http.ResponseWriter, r *http.Request) ([]operations.UpdateTarget, bool) {

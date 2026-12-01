@@ -64,8 +64,8 @@ func trimRegistryChecks(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
-func (s *PublicationStore) finishRegistryCheck(ctx context.Context, ref imageReference, token []byte, publicationID int64, digest string, completedAt time.Time) (bool, error) {
-	tx, err := s.beginRegistryWrite(ctx)
+func finishRegistryCheck(ctx context.Context, db *sql.DB, ref imageReference, token []byte, publicationID int64, digest string, completedAt time.Time) (bool, error) {
+	tx, err := beginRegistryWrite(ctx, db)
 	if err != nil {
 		return false, err
 	}
@@ -122,7 +122,11 @@ func readRegistryCheck(ctx context.Context, q bindingQuerier, ref imageReference
 }
 
 func (s *PublicationStore) beginRegistryWrite(ctx context.Context) (*sql.Tx, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+	return beginRegistryWrite(ctx, s.db)
+}
+
+func beginRegistryWrite(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
