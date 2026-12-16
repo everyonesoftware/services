@@ -2,8 +2,7 @@ import { useEffect, useLayoutEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import App from './App.tsx'
 import { AuthAccounts } from './AuthAccounts.tsx'
-import { Publishers } from './Publishers.tsx'
-import type { AppPage } from './Publishers.tsx'
+import type { AppPage } from './AppShell.tsx'
 import { AuthError, authRequest, sessionExpiredEvent, sessionFetch } from './authApi.ts'
 import type { AuthUser } from './authApi.ts'
 import './App.css'
@@ -36,7 +35,7 @@ export function AuthGate() {
   const [user, setUser] = useState<AuthUser | null>(null)
   const pageFromHash = (): AppPage => {
     const hash = typeof window === 'undefined' ? '' : window.location.hash
-    return hash === '#activity' ? 'activity' : hash === '#publishers' || hash.startsWith('#publishers/') ? 'publishers' : hash === '#settings' || hash === '#accounts' ? 'settings' : 'monitor'
+    return hash === '#activity' ? 'activity' : hash === '#settings' || hash === '#accounts' ? 'settings' : 'monitor'
   }
   const [page, setPage] = useState<AppPage>(pageFromHash)
   const navigate = (next: AppPage) => { window.location.hash = next; setPage(next) }
@@ -84,5 +83,5 @@ export function AuthGate() {
   if (loading) return <main className="auth-shell" role="status">Checking session…</main>
   if (error && !user) return <main className="auth-shell"><section className="auth-card"><p role="alert" className="notice danger">{error}</p><button className="button secondary" onClick={() => setRevision(value => value + 1)}>Try again</button></section></main>
   if (!user) return <AuthForm key={setup ? 'setup' : 'login'} setup={setup} onAuthenticated={setUser} />
-  return page === 'settings' ? <AuthAccounts user={user} onBack={() => navigate('monitor')} onPublishers={() => navigate('publishers')} onLogout={logout} onPasswordChanged={() => { setUser(null); navigate('monitor'); setSetup(false) }} /> : page === 'publishers' ? <Publishers user={user} onBack={() => navigate('monitor')} onAccounts={() => navigate('settings')} /> : <App activePage={page} user={user} onAccounts={() => navigate('settings')} onPublishers={() => navigate('publishers')} />
+  return page === 'settings' ? <AuthAccounts user={user} onBack={() => navigate('monitor')} onLogout={logout} onPasswordChanged={() => { setUser(null); navigate('monitor'); setSetup(false) }} /> : <App activePage={page} user={user} onAccounts={() => navigate('settings')} />
 }

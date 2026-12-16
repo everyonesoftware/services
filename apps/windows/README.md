@@ -6,12 +6,11 @@ A native C#/WinUI desktop client for a Services server, not a WebView or an offl
 
 - **Monitor** is project-first, with search, update/attention filters and container inspection. A dedicated project detail view has **Overview** and **Logs** tabs. Image checks and reviewed project updates call the server; no Docker daemon runs in the client.
 - **Activity** shows server operations. Windows asks the server to verify running images against the registry before showing a project update for confirmation. Approval submits only the listed services, references and immutable digests, after rechecking Activity and monitoring health. An older server or failed verification cannot submit an update. Different images are not necessarily newer, and this action does not offer rollback. After a lost response, inspect Activity before starting another review; Windows does not retry the submission automatically.
-- **Publishers** reports integration/reconciliation/publication state separately from container runtime health. Advanced publisher management opens the web console; the native client does not silently implement publisher mutations.
 - **Settings** puts **Current Version** and application updates above **Connection**. Services uses its green/cream palette and the existing pulse artwork from `web/public/monitor.svg`.
 
 | Path | Responsibility |
 | --- | --- |
-| `Services.Core/` | Platform-neutral session coordinator, authenticated HTTP protocol/models, project/publisher policies, bounded log buffer, explicit update state machine and exact-source changelog client. |
+| `Services.Core/` | Platform-neutral session coordinator, authenticated HTTP protocol/models, project policies, bounded log buffer, explicit update state machine and exact-source changelog client. |
 | `Services.Core.Tests/` | xUnit protocol, state, policy, changelog and updater tests; feed tests link the real Windows feed implementation. |
 | `Services.App/` | Native WinUI controls, Windows credential-vault persistence, Velopack backend and updater panel. `Program.cs` handles Velopack lifecycle before starting WinUI; `Shell.xaml` is an embedded resource loaded through `XamlReader`, with handlers attached in C#. The application supplies the real WinUI metadata provider and initializes control resources during launch. |
 | `validation/` | Source-wiring contracts, decoded-icon/determinism tests and an isolated real-Go-server protocol runner. |
@@ -97,7 +96,7 @@ Distribution is currently **unsigned**; `-AllowUnsigned` is mandatory, not a sig
 
 - **Core tests:** executable protocol/policy/state behavior, including failure/cancellation and mocked update boundaries. They do not install an app or exercise the real Windows credential vault.
 - **Node contracts:** source wiring and image integrity/determinism. They do not prove native taskbar appearance, high-DPI rendering, title-bar dragging or focus behavior.
-- **Local server runner:** real Go dashboard auth/cookie restoration, projects/monitor/Activity, publisher availability, registry review and exact target readback from the durable operation journal, logs and logout revocation against a controlled fixture. It verifies queuing, not worker execution, production Docker or publisher delivery.
+- **Local server runner:** real Go dashboard auth/cookie restoration, projects/monitor/Activity, registry review and exact target readback from the durable operation journal, logs and logout revocation against a controlled fixture. It verifies queuing, not worker execution, production Docker or publisher delivery.
 - **Cross-compilation:** checks real C#/WinRT package references and emits Windows code. It is not proof of self-contained native packaging, merged PRI resolution, installation or launch.
 - **Windows workflow:** requires native publish/inventory validation followed by the installed-app smoke script. That script verifies installation/registry/shortcuts/payload, launches the installed `Services.exe`, requires a responsive visible window on an unlocked interactive desktop, captures nonblank screenshot evidence, closes normally and verifies uninstall removal. A headless/locked worker fails; process existence alone is insufficient. Retained evidence, not the presence of a workflow step, establishes a particular run's result.
 

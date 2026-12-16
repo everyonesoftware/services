@@ -54,7 +54,12 @@ func OpenPublicationStore(path string) (*PublicationStore, error) {
 	if path == "" || strings.EqualFold(filepath.Base(path), "operations.db") {
 		return nil, errors.New("a separate publication database path is required")
 	}
-	u := url.URL{Scheme: "file", Path: filepath.ToSlash(path)}
+	dbPath := filepath.ToSlash(path)
+	if volume := filepath.VolumeName(path); len(volume) == 2 && volume[1] == ':' && filepath.IsAbs(path) {
+		// Keep the drive in the file URI path, not its authority.
+		dbPath = "/" + dbPath
+	}
+	u := url.URL{Scheme: "file", Path: dbPath}
 	q := u.Query()
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")

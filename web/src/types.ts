@@ -1,18 +1,3 @@
-export type ImagePublication = {
-  schemaVersion: number
-  repository: string
-  tags: string[]
-  digest: string
-  version?: string
-  sourceRepository: string
-  commit: string
-  ref: string
-  runId: string
-  runAttempt: number
-  runUrl: string
-  publishedAt: string
-}
-
 export type RegistryTagsResult = { tags: string[]; complete: boolean; checkedAt: string }
 
 export type Container = {
@@ -43,7 +28,6 @@ export type Container = {
   updateRelation?: 'newer' | 'different'
   updateError?: string
   updateCheckedAt?: string
-  updatePublication?: ImagePublication
 }
 export type Project = { name: string; status: string; updateAvailable?: boolean; updateState?: 'queued' | 'running' | 'refreshing'; containers: Container[] }
 export type ProjectUpdateTarget = { service: string; reference: string; digest: string }

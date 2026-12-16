@@ -10,8 +10,8 @@ import { canDeleteUser, keyPayload } from './authAccountModel.ts'
 const errorMessage = (cause: unknown) => cause instanceof Error ? cause.message : 'Request failed. Please try again.'
 const dateLabel = (value?: string) => value ? new Date(value).toLocaleString() : 'Never'
 
-type Props = { user: AuthUser; onBack: () => void; onPublishers?: () => void; onLogout: () => Promise<void>; onPasswordChanged: () => void }
-export function AuthAccounts({ user, onBack, onPublishers, onLogout, onPasswordChanged }: Props) {
+type Props = { user: AuthUser; onBack: () => void; onLogout: () => Promise<void>; onPasswordChanged: () => void }
+export function AuthAccounts({ user, onBack, onLogout, onPasswordChanged }: Props) {
   const [users, setUsers] = useState<AuthUser[]>([])
   const [keys, setKeys] = useState<ApiKey[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -20,7 +20,6 @@ export function AuthAccounts({ user, onBack, onPublishers, onLogout, onPasswordC
   const [signoutError, setSignoutError] = useState('')
   const [notice, setNotice] = useState('')
   const [token, setToken] = useState('')
-  const [publisher, setPublisher] = useState(false)
   const [section, setSection] = useState('Updates')
   const load = useCallback(async () => {
     const [accounts, credentials] = await Promise.all([authRequest<{ users: AuthUser[] }>('/users'), authRequest<{ keys: ApiKey[] }>('/keys')])
@@ -63,11 +62,11 @@ export function AuthAccounts({ user, onBack, onPublishers, onLogout, onPasswordC
     const form = event.currentTarget
     void perform(async () => {
       const result = await authRequest<{ key: ApiKey; token: string }>('/keys', { method: 'POST', body: keyPayload(new FormData(form)) })
-      setToken(result.token); form.reset(); setPublisher(false)
+      setToken(result.token); form.reset()
       await load()
     })
   }
-  return <AppShell active="settings" user={user} onMonitor={onBack} onPublishers={onPublishers} disabled={busy}>
+  return <AppShell active="settings" user={user} onMonitor={onBack} disabled={busy}>
     <main className="workspace accounts-workspace"><PageHeader title="Settings" actions={section !== 'Updates' && <button className="button secondary" disabled={busy} onClick={() => void perform(load)}>Refresh</button>} />
     {error && <p role="alert" className="notice danger">{error}</p>}{notice && <p role="status" className="notice">{notice}</p>}
     <nav className="account-sections" aria-label="Settings sections">{['Updates', 'Administrators', 'API keys', 'Password'].map(name => <button type="button" key={name} aria-pressed={section === name} disabled={busy} onClick={() => setSection(name)}>{name}</button>)}</nav>
@@ -83,7 +82,7 @@ export function AuthAccounts({ user, onBack, onPublishers, onLogout, onPasswordC
     {!loaded ? <p role="status">{error ? 'API keys unavailable. Use Refresh to retry.' : 'Loading API keys…'}</p> : keys.length === 0 ? <p className="auth-help">No API keys yet.</p> : <ul className="auth-list">{keys.map(key => <li key={key.id}><div><strong>{key.name}</strong><code>{key.prefix}…</code><p className="auth-help">{key.scopes.join(', ')}{key.repositories.length > 0 && ` · ${key.repositories.join(', ')}`}</p><p className="auth-help">Created {dateLabel(key.createdAt)} · Expires {dateLabel(key.expiresAt)} · Last used {dateLabel(key.lastUsedAt)}</p></div><button className="button secondary" disabled={busy} onClick={() => {
       if (window.confirm(`Revoke API key ${key.name}? Clients using it will lose access.`)) void perform(async () => { await authRequest(`/keys/${encodeURIComponent(key.id)}`, { method: 'DELETE' }); setToken(''); await load(); setNotice('API key revoked.') })
     }}>Revoke<span className="sr-only"> {key.name}</span></button></li>)}</ul>}
-    <form className="auth-form key-form" onSubmit={createKey}><h3>Create API key</h3><label>Key name<input className="icon-url" name="name" required /></label><fieldset><legend>Scopes</legend>{['services:read', 'publications:write'].map(scope => <label className="auth-checkbox" key={scope}><input name="scopes" type="checkbox" value={scope} onChange={scope === 'publications:write' ? event => setPublisher(event.target.checked) : undefined} />{scope}</label>)}</fieldset><label>Exact image repositories<textarea className="icon-url" name="repositories" rows={3} required={publisher} placeholder="ghcr.io/acme/site, ghcr.io/acme/worker" /></label><p className="auth-help">Comma or newline separated. Required for publications:write. No tags, digests or wildcards.</p><label>Expiry (optional, local time)<input className="icon-url" name="expiresAt" type="datetime-local" /></label><button className="button primary" disabled={busy || !loaded || !!token}>Create API key</button>{token && <p className="auth-help">Save and dismiss the current token before creating another.</p>}</form>
+    <form className="auth-form key-form" onSubmit={createKey}><h3>Create API key</h3><label>Key name<input className="icon-url" name="name" required /></label><p className="auth-help">Scope: <code>services:read</code> (read-only).</p><label>Expiry (optional, local time)<input className="icon-url" name="expiresAt" type="datetime-local" /></label><button className="button primary" disabled={busy || !loaded || !!token}>Create API key</button>{token && <p className="auth-help">Save and dismiss the current token before creating another.</p>}</form>
     </section>
     <section className="auth-card signout-card" aria-labelledby="signout-title">
       <h2 id="signout-title">Sign out</h2>

@@ -32,8 +32,4 @@ class LogsTest {
    assertEquals(0, server.requestCount)
   }
  }
- @Test fun publisherReconciliationIsNotHealthy() {
-  val p = Publisher("x", Repository("org/repo"), "ghcr.io/org/repo", "verified", reconciliation = Reconciliation("review_required"))
-  assertTrue(p.attention)
- }
 }

@@ -1,7 +1,6 @@
 package com.everyonesoftware.services
 
-import android.content.Intent
-import android.net.Uri
+
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -39,18 +38,18 @@ class MainActivity: ComponentActivity() {
 @Composable fun ServicesApp(model: AppModel = viewModel()) {
  val colors = lightColorScheme(primary=Accent,background=Background,surface=Background,onSurface=Ink,secondaryContainer=Color(0xffd6e4cc))
  MaterialTheme(colorScheme=colors) {
-  var route by rememberSaveable { mutableStateOf("Monitor") }
+  var savedRoute by rememberSaveable { mutableStateOf("Monitor") }
+  val route = if (savedRoute == "Activity" || savedRoute == "Settings") savedRoute else "Monitor"
   var projectName by rememberSaveable { mutableStateOf<String?>(null) }
   var containerId by rememberSaveable { mutableStateOf<String?>(null) }
-  var publisherId by rememberSaveable { mutableStateOf<String?>(null) }
   val client = model.api
-  LaunchedEffect(client) { projectName=null; containerId=null; publisherId=null; if (client != null) route="Monitor" }
+  LaunchedEffect(client) { projectName=null; containerId=null; if (client != null) savedRoute="Monitor" }
   LaunchedEffect(client) { if (client != null) while (true) { delay(15_000); model.refresh() } }
-  BackHandler(projectName != null || publisherId != null) { model.dismissReview(); if (containerId != null) containerId=null else { projectName=null; publisherId=null } }
+  BackHandler(projectName != null) { model.dismissReview(); if (containerId != null) containerId=null else projectName=null }
   Scaffold(containerColor=Background, bottomBar = {
    NavigationBar(containerColor=Color(0xffedf2e9)) {
-    listOf("Monitor" to Icons.Outlined.Dashboard,"Activity" to Icons.Outlined.History,"Publishers" to Icons.Outlined.CloudUpload,"Settings" to Icons.Outlined.Settings).forEach { (name,icon) ->
-     NavigationBarItem(selected=route==name,onClick={model.dismissReview();route=name;projectName=null;containerId=null;publisherId=null},icon={Icon(icon,contentDescription=null)},label={Text(name,maxLines=1,fontSize=12.sp)})
+    listOf("Monitor" to Icons.Outlined.Dashboard,"Activity" to Icons.Outlined.History,"Settings" to Icons.Outlined.Settings).forEach { (name,icon) ->
+     NavigationBarItem(selected=route==name,onClick={model.dismissReview();savedRoute=name;projectName=null;containerId=null},icon={Icon(icon,contentDescription=null)},label={Text(name,maxLines=1,fontSize=12.sp)})
     }
    }
   }) { padding ->
@@ -70,15 +69,14 @@ class MainActivity: ComponentActivity() {
     when (route) {
      "Settings" -> SettingsScreen(model)
      else -> if (client == null) {
-      Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) { Text(route,style=MaterialTheme.typography.headlineLarge); Text("Connect to your server"); Text("Sign in to an existing Services server to view live inventory and activity."); Button(onClick={route="Settings"}) { Text("Open connection settings") } }
+      Column(Modifier.padding(20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) { Text(route,style=MaterialTheme.typography.headlineLarge); Text("Connect to your server"); Text("Sign in to an existing Services server to view live inventory and activity."); Button(onClick={savedRoute="Settings"}) { Text("Open connection settings") } }
      } else when (route) {
       "Monitor" -> {
        val project = model.snapshot?.projects?.singleOrNull { it.name==projectName }
        if (projectName != null && project != null) ProjectScreen(model,project,containerId,{containerId=it},{if(containerId!=null) containerId=null else projectName=null})
-       else MonitorScreen(model,onPublisher={ publisherId=it; route="Publishers" },onProject={ projectName=it; containerId=null })
+       else MonitorScreen(model,onProject={ projectName=it; containerId=null })
       }
       "Activity" -> ActivityScreen(model)
-      "Publishers" -> PublishersScreen(model,publisherId,{publisherId=it})
      }
     }
    }
@@ -130,24 +128,13 @@ class MainActivity: ComponentActivity() {
 @Composable private fun Section(title: String, body: @Composable ColumnScope.() -> Unit) {
  OutlinedCard(Modifier.fillMaxWidth(),colors=CardDefaults.outlinedCardColors(containerColor=Color.White)) { Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) { Text(title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold); body() } }
 }
-@Composable private fun MonitorScreen(model: AppModel,onPublisher:(String)->Unit,onProject:(String)->Unit) {
+@Composable private fun MonitorScreen(model: AppModel,onProject:(String)->Unit) {
  var query by rememberSaveable { mutableStateOf("") }; var filter by rememberSaveable { mutableStateOf("All") }
  val snapshot = model.snapshot
  val projects = snapshot?.projects.orEmpty().filter { p -> (p.name.contains(query,true)||p.containers.any { it.name.contains(query,true) }) && when(filter){"Updates"->p.updateAvailable;"Attention"->projectNeedsAttention(p) || snapshot?.monitor?.incidents?.any { it.project==p.name }==true;else->true} }
  LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp).testTag("monitor-project-list"),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=24.dp)) {
   item { Text("Monitor",style=MaterialTheme.typography.headlineLarge); Text("Container health and image updates",Modifier.padding(top=6.dp),color=Color(0xff647468)) }
   item { Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) { OutlinedButton(onClick=model::refresh,enabled=!model.busy) { Text("Refresh") }; Button(onClick=model::checkImages,enabled=!model.busy && model.connection == "connected") { Text("Check images") } } }
-  items(monitorPublisherAttention(snapshot,filter,query),key={"publisher-attention-${it.id}"}) { publisher ->
-   OutlinedCard(onClick={onPublisher(publisher.id)},modifier=Modifier.fillMaxWidth()) {
-    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-     Text("Publisher attention",fontWeight=FontWeight.SemiBold)
-     Text(publisher.repository.fullName)
-     Text(publisher.reconciliation?.message?.ifBlank { null } ?: publisher.reconciliation?.state ?: publisher.state)
-     Text("Inspect publisher →",color=Accent)
-    }
-   }
-  }
-  if(snapshot?.publishers?.available==false && filter!="Updates") item { Notice("Publisher integration unavailable: ${snapshot.publishers.reason}",true) }
   item { Section(when { snapshot==null -> "Loading monitoring"; model.connection == "stale" -> "Monitoring data is stale"; !snapshot.monitor.connected -> "Docker engine disconnected"; snapshot.monitor.incidents.isNotEmpty() -> "Attention required"; else -> "Monitoring connected" }) {
    Text(if(snapshot==null) "Waiting for the server" else "${snapshot.projects.sumOf { it.containers.size }} containers across ${snapshot.projects.size} projects")
    snapshot?.monitor?.lastChecked?.let { Text("Last observed $it",style=MaterialTheme.typography.bodySmall) }; snapshot?.monitor?.error?.let { Text(it) }
@@ -261,31 +248,6 @@ class MainActivity: ComponentActivity() {
   if(model.snapshot?.operations.isNullOrEmpty()) item { Text("No server operations returned.") }
   item { Text("Monitor events",style=MaterialTheme.typography.titleLarge) }
   items(model.snapshot?.monitor?.events.orEmpty(),key={it.id}) { EventRow(it) }
- }
-}
-@Composable private fun PublishersScreen(model: AppModel,selectedId: String?,onSelect:(String?)->Unit) {
- val publishers = model.snapshot?.publishers
- val selected = publishers?.connections?.singleOrNull { it.id==selectedId }
- val context = LocalContext.current
- LazyColumn(Modifier.fillMaxSize().padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp),contentPadding=PaddingValues(bottom=24.dp)) {
-  item { Text("Publishers",style=MaterialTheme.typography.headlineLarge); Text("Connections that deliver publication receipts.",Modifier.padding(vertical=8.dp)) }
-  if(selected!=null) {
-   item { TextButton(onClick={onSelect(null)}){Text("← Publishers")} }
-   item { Section(selected.repository.fullName) {
-    Text(if(selected.attention) "Integration needs attention" else "Publication delivery verified",fontWeight=FontWeight.Bold)
-    Text("State: ${selected.state}"); Text("Repository ID: ${selected.repository.id}"); Text("Image: ${selected.imageRepository}")
-    Text("Configured: ${selected.configured ?: "unknown"} · Credential available: ${selected.credentialAvailable ?: "unknown"}")
-    if(selected.error.isNotBlank()) Notice(selected.error,true)
-    if(selected.remoteDisablePending) Notice("Remote disable pending",true)
-    selected.reconciliation?.let { Text("Reconciliation: ${it.state}"); Text(it.message); if(it.previousName.isNotBlank()) Text("${it.previousName} → ${it.currentName}") }
-   } }
-   selected.lastPublication?.let { p -> item { Section("Last publication") { Text("${p.version} · ${p.result}"); Text(p.digest,fontFamily=FontFamily.Monospace); Text(p.commit); Text(p.receivedAt) } } }
-  } else {
-   if(publishers?.available==false) item { Notice(publishers.reason.ifBlank { "Publisher integration unavailable" },true) }
-   items(publishers?.connections.orEmpty(),key={it.id}) { publisher -> OutlinedCard(onClick={onSelect(publisher.id)},modifier=Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) { Text(publisher.repository.fullName,style=MaterialTheme.typography.titleMedium); Text(if(publisher.attention) "Needs attention · ${publisher.reconciliation?.state ?: publisher.state}" else "Publication delivery verified"); Text(publisher.imageRepository,style=MaterialTheme.typography.bodySmall) } } }
-   if(publishers!=null && publishers.connections.isEmpty()) item { Text("No publisher connections configured.") }
-  }
-  item { OutlinedButton(onClick={val origin=model.api?.origin ?: return@OutlinedButton; context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(origin.toString()+"?page=publishers")))}) { Text("Open web management") }; Text("Provisioning, repair and deletion require review in the server’s web management.",style=MaterialTheme.typography.bodySmall) }
  }
 }
 @Composable private fun SettingsScreen(model: AppModel) {

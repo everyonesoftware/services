@@ -89,23 +89,26 @@ func main() {
 	if err := configureIcons(handler); err != nil {
 		log.Printf("Custom icon editing disabled: %v", err)
 	}
-	publications, err := configurePublications(handler, checker)
+	// Reuse this database for registry observations and historical image provenance.
+	registryState, err := updates.OpenPublicationStore(filepath.Join(os.Getenv("SERVICES_DATA_DIR"), "publications.db"))
 	if err != nil {
-		log.Printf("Publication notifications disabled: %v", err)
-	} else if publications != nil {
-		defer func() {
-			stop()
-			_ = publications.Close()
-		}()
-		publisherStore, publisherErr := configurePublishersAt(handler, os.Getenv("SERVICES_DATA_DIR"))
-		if publisherErr != nil {
-			log.Printf("Publisher setup disabled: %v", publisherErr)
-		} else {
-			defer publisherStore.Close()
-		}
+		log.Printf("Could not open durable registry state; using in-memory observations: %v", err)
+	} else {
+		checker.SetPublicationStore(registryState)
 	}
 	configureOperations(ctx, handler, socket)
-	go checker.Run(ctx, source, handler.PollRegistryTags)
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		checker.Run(ctx, source, handler.PollRegistryTags)
+	}()
+	defer func() {
+		stop()
+		<-pollDone
+		if registryState != nil {
+			_ = registryState.Close()
+		}
+	}()
 	server := &http.Server{
 		Addr:              addr,
 		Handler:           handler,

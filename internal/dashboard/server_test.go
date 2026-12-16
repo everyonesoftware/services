@@ -18,7 +18,7 @@ func (f fakeSource) Containers() ([]groups.Container, error) { return f.containe
 
 type fakeUpdateApplier struct{}
 
-func (fakeUpdateApplier) Apply(containers []groups.Container) {
+func (fakeUpdateApplier) ApplyCached(containers []groups.Container) {
 	containers[0].UpdateAvailable = true
 }
 
@@ -186,7 +186,7 @@ func TestSameOriginValidatesCanonicalAuthority(t *testing.T) {
 	}
 }
 
-func TestAllowedOriginHostRestrictsActionsToLoopbackAndTailnet(t *testing.T) {
+func TestAllowedOriginHostRestrictsUnconfiguredActionsToLoopback(t *testing.T) {
 	server := NewWithActions(fakeSource{}, nil, nil, 42)
 	cases := []struct {
 		host string
@@ -195,10 +195,10 @@ func TestAllowedOriginHostRestrictsActionsToLoopbackAndTailnet(t *testing.T) {
 		{host: "localhost", want: true},
 		{host: "127.0.0.1", want: true},
 		{host: "::1", want: true},
-		{host: "100.64.0.1", want: true},
-		{host: "100.127.255.254", want: true},
+		{host: "100.64.0.1", want: false},
+		{host: "100.127.255.254", want: false},
 		{host: "100.128.0.1", want: false},
-		{host: "fd7a:115c:a1e0::1", want: true},
+		{host: "fd7a:115c:a1e0::1", want: false},
 		{host: "fd7a:115c:a1e1::1", want: false},
 		{host: "services.example.net", want: false},
 	}
@@ -212,9 +212,12 @@ func TestAllowedOriginHostRestrictsActionsToLoopbackAndTailnet(t *testing.T) {
 }
 
 func TestAllowedOriginHostAcceptsExplicitHostname(t *testing.T) {
-	server := NewWithActionsAndAllowedHosts(fakeSource{}, nil, nil, 42, []string{" Services.Example.Net. "})
+	server := NewWithActionsAndAllowedHosts(fakeSource{}, nil, nil, 42, []string{" Services.Example.Net. ", "100.64.0.1", "fd7a:115c:a1e0::1"})
 	if !server.allowedOriginHost("services.example.net") {
 		t.Fatal("configured hostname should be allowed case-insensitively")
+	}
+	if !server.allowedOriginHost("100.64.0.1") || !server.allowedOriginHost("fd7a:115c:a1e0::1") {
+		t.Fatal("explicitly configured private-network addresses should be allowed")
 	}
 	if server.allowedOriginHost("attacker.example.net") {
 		t.Fatal("unconfigured hostname should not be allowed")

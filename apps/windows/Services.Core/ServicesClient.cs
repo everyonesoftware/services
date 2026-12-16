@@ -52,7 +52,6 @@ public sealed class ServicesClient:IDisposable
  public async Task<Project[]> ProjectsAsync(CancellationToken token)=>(await Request<ProjectsEnvelope>("/api/projects",HttpMethod.Get,null,token)).Projects??[];
  public Task<MonitorSnapshot> MonitorAsync(CancellationToken token)=>Request<MonitorSnapshot>("/api/monitor",HttpMethod.Get,null,token);
  public async Task<Operation[]> OperationsAsync(CancellationToken token)=>(await Request<OperationsEnvelope>("/api/operations",HttpMethod.Get,null,token)).Operations??[];
- public Task<PublisherStatus> PublishersAsync(CancellationToken token)=>Request<PublisherStatus>("/api/publishers",HttpMethod.Get,null,token);
  public Task CheckImagesAsync(CancellationToken token)=>Request<JsonElement>("/api/updates/check",HttpMethod.Post,null,token,TimeSpan.FromSeconds(123));
  public async Task<ProjectUpdateReview> ReviewProjectUpdateAsync(Project observed,CancellationToken token)
  {

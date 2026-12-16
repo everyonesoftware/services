@@ -8,7 +8,6 @@ import { readFileSync } from 'node:fs'
 const server = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
 after(() => server.close())
 const components = await server.ssrLoadModule('/src/App.tsx')
-const { PublicationDetails } = await server.ssrLoadModule('/src/PublicationDetails.tsx')
 const fixture = { name: 'site', status: 'unhealthy', containers: [{ id: 'web', name: 'site-web-1', project: 'site', service: 'web', image: 'nginx:stable', state: 'running', health: 'unhealthy', monitorStatus: 'unhealthy', monitorReason: 'Probe failed', restartCount: 4, healthOutput: 'Connection refused <script>', updateAvailable: true, currentDigest: 'sha256:old', proposedDigest: 'sha256:new' }] }
 
 test('project list is a compact linked article with no container inspection or disclosure', () => {
@@ -156,7 +155,7 @@ const publication = {
 }
 const publicationProject = (value) => ({ ...fixture, containers: [{ ...fixture.containers[0], updatePublication: value }] })
 
-test('refreshing project labels reconciliation and hides stale publication details and actions', () => {
+test('refreshing project labels reconciliation and hides stale registry observations and actions', () => {
   const project = { ...publicationProject(publication), updateState: 'refreshing', containers: [{ ...publicationProject(publication).containers[0], updateStatus: 'stale-image-status', updateError: 'stale-image-error', updateCheckedAt: '2026-10-01T01:02:03Z' }] }
   for (const Component of [components.ProjectGroup, components.ServiceDetail, components.ContainerDetail]) {
     const html = renderToStaticMarkup(createElement(Component, { project, container: project.containers[0], onReview() {}, actionsDisabled: false }))
@@ -165,77 +164,7 @@ test('refreshing project labels reconciliation and hides stale publication detai
     if (Component === components.ContainerDetail) assert.match(html, /Health output/)
   }
 })
-const publicationMarkup = (project) => renderToStaticMarkup(createElement(PublicationDetails, { containers: project.containers }))
-
-test('publication details render provenance, version, publication time and safe GitHub links', () => {
-  const html = publicationMarkup(publicationProject(publication))
-  assert.match(html, /Publish notification/)
-  assert.match(html, /Available version/)
-  assert.match(html, />v2\.1</)
-  assert.match(html, /Published/)
-  assert.match(html, /<time dateTime="2026-11-09T12:34:56Z">/)
-  assert.ok(html.includes(new Date(publication.publishedAt).toLocaleString()))
-  assert.match(html, /href="https:\/\/github.com\/acme\/site\/commit\/a{40}"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/)
-  assert.match(html, /href="https:\/\/github.com\/acme\/site\/actions\/runs\/12345"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/)
-  assert.match(html, /Workflow run/)
-})
-
-test('publication links reject untrusted GitHub URLs and escape injected display text', () => {
-  for (const runUrl of [
-    'javascript:alert(1)', 'https://github.com.evil.test/acme/site/actions/runs/12345',
-    'https://github.com@evil.test/acme/site/actions/runs/12345',
-    'https://github.com/acme/other/actions/runs/12345', 'https://github.com/acme/site/actions/runs/999',
-    'https://github.com/acme/site/actions/runs/12345?next=evil',
-    'https://github.com/acme/site/actions/runs/12345#evil',
-    'http://github.com/acme/site/actions/runs/12345',
-    'https://github.com:443/acme/site/actions/runs/12345',
-  ]) {
-    const html = publicationMarkup(publicationProject({ ...publication, runUrl, version: '<img src=x onerror=alert(1)>' }))
-    assert.doesNotMatch(html, /<a[^>]*>Workflow run/)
-    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/)
-    assert.doesNotMatch(html, /<img|onerror="/)
-  }
-  for (const sourceRepository of ['acme/../evil', 'evil.test/path/more', 'acme/site?x', 'acme/%2e%2e', 'acme/..', 'acme\\site', 'acme/site\n']) {
-    assert.doesNotMatch(publicationMarkup(publicationProject({ ...publication, sourceRepository })), /<a /)
-  }
-  assert.doesNotMatch(publicationMarkup(publicationProject({ ...publication, commit: 'not-a-sha<script>' })), /<a[^>]*\/commit\//)
-})
-
-test('container publication inspection preserves safe external links and escapes untrusted metadata', () => {
-  const render = (value) => {
-    const project = publicationProject(value)
-    return renderToStaticMarkup(createElement(components.ContainerDetail, { project, container: project.containers[0], onReview() {}, actionsDisabled: false }))
-  }
-  const safe = render(publication)
-  assert.match(safe, /href="https:\/\/github.com\/acme\/site\/actions\/runs\/12345"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/)
-  const unsafe = render({ ...publication, runUrl: 'javascript:alert(1)', version: '<script>unsafe-version</script>' })
-  assert.match(unsafe, /&lt;script&gt;unsafe-version&lt;\/script&gt;/)
-  assert.doesNotMatch(unsafe, /href="javascript:|<script>|<a[^>]*>Workflow run/)
-})
-
-test('missing and unsupported publication data are omitted; partial details stay safe', () => {
-  for (const value of [undefined, null, {}, { schemaVersion: 99 }, { ...publication, schemaVersion: 2 }, 'unexpected']) {
-    const html = publicationMarkup(publicationProject(value))
-    assert.doesNotMatch(html, /Publish notification|Invalid Date|href=/)
-  }
-  const partial = publicationMarkup(publicationProject({ schemaVersion: 1, publishedAt: 'invalid', version: { invalid: true } }))
-  assert.match(partial, /Publish notification/)
-  assert.match(partial, /Not reported/)
-  assert.doesNotMatch(partial, /Invalid Date|href=|Available version/)
-  const noVersion = publicationMarkup(publicationProject({ ...publication, version: undefined }))
-  assert.doesNotMatch(noVersion, /Available version/)
-  assert.match(noVersion, /Workflow run/)
-})
-
-test('replicas share one publication detail without leaking stale metadata', () => {
-  const first = publicationProject(publication).containers[0]
-  const project = { ...fixture, containers: [first, { ...first, id: 'replica' }, { ...first, id: 'db', service: 'db', updateAvailable: false, updatePublication: { ...publication, version: 'stale-db-version' } }] }
-  const html = publicationMarkup(project)
-  assert.equal((html.match(/Publish notification/g) || []).length, 1)
-  assert.doesNotMatch(html, /stale-db-version/)
-})
-
-test('publication details stay on container pages and leave manual actions unchanged', () => {
+test('old publisher receipts are ignored while manual actions remain available', () => {
   const requests = []
   let reviewed = 0
   let updated = 0
@@ -248,9 +177,8 @@ test('publication details stay on container pages and leave manual actions uncha
     assert.doesNotMatch(summary, /Publish notification|v2\.1|Workflow run/)
     assert.doesNotMatch(html, /Publish notification|Workflow run/)
     const inspection = renderToStaticMarkup(createElement(components.ContainerDetail, { project, container: project.containers[0], onReview() { reviewed++ }, actionsDisabled: false }))
-    assert.match(inspection, /Publish notification/)
-    assert.match(inspection, /v2\.1/)
-    assert.match(inspection, /Workflow run/)
+    assert.doesNotMatch(inspection, /Publish notification|v2\.1|Workflow run/)
+    assert.match(inspection, /aria-label="Review 1 update"/)
     assert.doesNotMatch(inspection, /<details|<summary/)
     assert.match(html, /Review 1 update/)
     const dialog = renderToStaticMarkup(createElement(components.UpdateDialog, { project, onClose() {}, onUpdated() { updated++ } }))

@@ -9,7 +9,7 @@
   .app-shell > .app-content { grid-column: 1; grid-row: 1; scrollbar-gutter: auto; }
   .app-content > .workspace { padding: 16px 16px 24px; }
 
-  .mobile-navigation { grid-column: 1; grid-row: 2; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; min-height: calc(68px + env(safe-area-inset-bottom, 0px)); padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px)); background: #1d302b; color: #cedbd1; border-top: 1px solid #354c40; }
+  .mobile-navigation { grid-column: 1; grid-row: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; min-height: calc(68px + env(safe-area-inset-bottom, 0px)); padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px)); background: #1d302b; color: #cedbd1; border-top: 1px solid #354c40; }
   .mobile-navigation a { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; min-width: 0; min-height: 59px; padding: 5px 0; border-radius: 6px; font-size: 12px; line-height: 16px; color: inherit; text-decoration: none; }
   .mobile-navigation .sidebar-icon { width: 22px; height: 22px; }
   .mobile-navigation .sidebar-label { display: block; }
@@ -39,13 +39,13 @@
   #services .activity-icon-dropdown { flex: none; }
   .app-content h2, .auth-card h2 { font-size: 20px; line-height: 1.35; }
   .app-content h3, .auth-card h3 { font-size: 18px; line-height: 1.4; }
-  .auth-form label, .key-reveal label, .auth-form legend { font-size: 16px; }
+  .auth-form label, .key-reveal label { font-size: 16px; }
   .icon-url, .icon-file, .auth-form input:not([type="checkbox"]):not([type="radio"]), .auth-form textarea, .auth-form select { min-width: 0; max-width: 100%; font-size: 16px; min-height: 48px; }
   .auth-help, .icon-help, .icon-storage { font-size: 14px; line-height: 1.6; }
   .notice, .activity-scope, .queue-explanation { font-size: 14px; line-height: 1.6; }
   .account-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 16px; }
   .account-sections button { min-height: 48px; font-size: 16px; text-align: left; }
-  .auth-form .auth-checkbox { min-height: 48px; }
+
   .auth-list { margin-top: 12px; }
   .auth-list li { flex-wrap: wrap; gap: 10px; }
   .auth-list li > div { flex: 1 1 160px; }
@@ -59,8 +59,8 @@
   .incident h3 { font-size: 18px; }
   .incident p, .incident time { font-size: 14px; }
   .status-badge { font-size: 14px; }
-  .publication-facts dt, .container-facts dt { font-size: 14px; }
-  .publication-facts dd, .container-facts dd { font-size: 16px; }
+  .container-facts dt { font-size: 14px; }
+  .container-facts dd { font-size: 16px; }
   .icon-dialog .dialog-header h2 { font-size: 24px; }
   .icon-dialog .dialog-header > p { font-size: 16px; }
   .icon-field-label, .icon-preview strong { font-size: 16px; }

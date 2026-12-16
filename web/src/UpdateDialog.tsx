@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { reviewProjectUpdate, updateProject } from './api.ts'
 import { availableServices, imageUpdateOffered, projectImagesCurrent, reviewedUpdateTargets } from './monitor.ts'
-import { PublicationDetails } from './PublicationDetails.tsx'
 import type { Operation, Project, ProjectUpdateTarget } from './types.ts'
 
 type Review =
@@ -94,7 +93,7 @@ export function UpdateDialog({ project: cached, onClose, onUpdated, onChecked, e
           const containers = verified.containers.filter(container => container.service === service.service)
           const offered = containers.filter(imageUpdateOffered)
           const newer = offered.every(container => container.updateRelation === 'newer')
-          return <section className="review-service" key={service.service}><div className="review-service-title"><h3>{service.service}</h3><span>{service.replicas} {service.replicas === 1 ? 'replica' : 'replicas'}</span></div><code className="review-image">{service.image}</code><p>{newer ? 'Newer image available' : 'Different image available'}</p><PublicationDetails containers={offered} /><div className="digest-comparison"><div><span>CURRENT DIGEST</span>{service.currentDigests.map(digest => <code key={digest}>{digest}</code>)}</div><div><span>PROPOSED DIGEST</span>{service.proposedDigests.map(digest => <code key={digest}>{digest}</code>)}</div></div></section>
+          return <section className="review-service" key={service.service}><div className="review-service-title"><h3>{service.service}</h3><span>{service.replicas} {service.replicas === 1 ? 'replica' : 'replicas'}</span></div><code className="review-image">{service.image}</code><p>{newer ? 'Newer image available' : 'Different image available'}</p><div className="digest-comparison"><div><span>CURRENT DIGEST</span>{service.currentDigests.map(digest => <code key={digest}>{digest}</code>)}</div><div><span>PROPOSED DIGEST</span>{service.proposedDigests.map(digest => <code key={digest}>{digest}</code>)}</div></div></section>
         })}</div>
         <p className="queue-explanation">Updates run one at a time in an independent worker. Docker state and available updates are re-checked before execution. Once accepted, the queue and recent output survive Services restarts. Follow progress in Docker activity. A Services update briefly disconnects this dashboard; it reconnects without submitting again.</p>
       </>}

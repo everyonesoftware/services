@@ -14,7 +14,8 @@ let hold = false
 let submissions = 0
 let reviewVersion
 const pending = []
-const project = version => ({ name: 'site', status: 'healthy', containers: [{ id: 'web', name: 'site-web-1', project: 'site', service: 'web', image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable: !!version, proposedDigest: `sha256:${'b'.repeat(64)}`, currentDigest: `sha256:${'a'.repeat(64)}`, updateStatus: version ? 'available' : 'current', updatePublication: version ? { schemaVersion: 1, version, publishedAt: '2026-11-09T12:34:56Z' } : undefined }] })
+const digest = byte => `sha256:${byte.repeat(64)}`
+const project = version => ({ name: 'site', status: 'healthy', containers: [{ id: 'web', name: 'site-web-1', project: 'site', service: 'web', image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable: !!version, proposedDigest: digest(version === 'v3-genuinely-newer' ? 'c' : 'b'), currentDigest: digest('a'), updateStatus: version ? 'available' : 'current' }] })
 const fulfill = (route, version) => route.fulfill({ json: { projects: [project(version)] } }).catch(() => {})
 const wait = async predicate => { for (let i = 0; i < 200; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)) } throw new Error('Timed out waiting for assertion') }
 const refresh = () => page.getByRole('button', { name: 'Refresh', exact: true }).click()
@@ -46,7 +47,7 @@ try {
     const monitorURL = page.url()
     assert.equal(await page.locator('.project-group .container-row, .project-group details').count(), 0)
     await page.getByRole('button', { name: /Review 1 update/ }).click()
-    await page.locator('.update-dialog').getByText('v2-stale', { exact: true }).waitFor()
+    await page.locator('.update-dialog').getByText(digest('b'), { exact: true }).waitFor()
     assert.equal(page.url(), monitorURL, 'Review does not navigate')
     assert.equal(await page.getByRole('button', { name: 'Confirm & update', exact: true }).isEnabled(), true)
     hold = true
@@ -69,14 +70,14 @@ try {
     assert.equal(await page.locator('.update-dialog').count(), 0, 'terminal observation must invalidate the stale modal while inventory is pending')
     assert.equal(await page.getByRole('button', { name: /^Confirm &/ }).count(), 0)
     assert.equal(await updates(), 'Updates0')
-    assert.equal(await page.locator('.project-update, .publication-details').count(), 0)
+    assert.equal(await page.locator('.project-update').count(), 0)
     await fulfill(pending.shift(), 'v2-stale')
     assert.equal(await updates(), 'Updates0', 'pre-observation response cannot release the gate')
     await pending.shift().fulfill({ status: 503, body: 'Inventory fixture unavailable' }).catch(() => {})
     await page.getByRole('alert').filter({ hasText: 'Inventory fixture unavailable' }).waitFor()
     assert.equal(await updates(), 'Updates0')
     await page.locator('.group-signals').getByText('Refreshing', { exact: true }).waitFor()
-    assert.equal(await page.locator('.update-dialog, .publication-details').count(), 0, 'failed inventory cannot restore stale review metadata')
+    assert.equal(await page.locator('.update-dialog').count(), 0, 'failed inventory cannot restore stale review metadata')
     assert.equal(await page.getByRole('button', { name: /^Confirm &/ }).count(), 0)
     await refresh()
     await wait(() => pending.length >= 1)
@@ -88,8 +89,8 @@ try {
     assert.equal(await page.getByRole('button', { name: /Review 1 update/ }).isEnabled(), true)
     assert.equal(await page.locator('.update-dialog').count(), 0, 'fresh inventory must not silently reopen or replace the approved target')
     await page.getByRole('button', { name: /Review 1 update/ }).click()
-    await page.locator('.update-dialog').getByText('v3-genuinely-newer', { exact: true }).waitFor()
-    assert.doesNotMatch(await page.locator('.update-dialog').textContent(), /v2-stale/)
+    await page.locator('.update-dialog').getByText(digest('c'), { exact: true }).waitFor()
+    assert.equal(await page.locator('.update-dialog').getByText(digest('b'), { exact: true }).count(), 0)
     assert.equal(await page.getByRole('button', { name: 'Confirm & update', exact: true }).isEnabled(), true)
     await page.getByRole('button', { name: 'Cancel', exact: true }).click()
     assert.equal(page.url(), monitorURL)
@@ -98,7 +99,7 @@ try {
     assert.equal(await page.locator('.container-inspection').count(), 0)
     await page.locator('a.container-link').click()
     assert.equal(new URL(page.url()).hash, '#service/site/site-web-1')
-    assert.match(await page.locator('.container-page .container-inspection .publication-details').textContent(), /v3-genuinely-newer/)
+    await page.locator('.container-page .container-inspection').getByRole('button', { name: 'Review 1 update', exact: true }).waitFor()
     assert.equal(await page.getByRole('alert').filter({ hasText: 'Inventory fixture unavailable' }).count(), 0)
     await page.setViewportSize({ width: 390, height: 800 })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
@@ -106,5 +107,5 @@ try {
   }
   assert.deepEqual(errors, [])
   assert.equal(submissions, 0, 'external operation changes and inventory refreshes never authorize an update')
-  console.log('PASS: open reviews invalidated for external queued/running/complete/error transitions, delayed pre/post-observation reads, pending/failed inventory hides stale counts/actions/publications, fresh newer updates require a new review, cancel, 390px fit; zero update submissions or Docker mutations.')
+  console.log('PASS: open reviews invalidated for external queued/running/complete/error transitions, delayed pre/post-observation reads, pending/failed inventory hides stale counts/actions/registry metadata, fresh newer updates require a new review, cancel, 390px fit; zero update submissions or Docker mutations.')
 } finally { await browser.close(); await server.close() }

@@ -26,39 +26,11 @@ test('entry mounts auth gate and dashboard exposes optional account actions with
 test('accounts exposes account/password/key forms and one-time key notice', () => {
   assert.equal(typeof accounts.AuthAccounts, 'function')
   const html = renderToStaticMarkup(createElement(accounts.AuthAccounts, { user: { id: 'one', username: 'admin', role: 'admin' }, onBack() {}, onLogout() {}, onPasswordChanged() {} }))
-  for (const label of ['Add administrator', 'Change password', 'Create API key', 'services:read', 'publications:write', 'Exact image repositories', 'Expiry']) assert.ok(html.includes(label), label)
+  for (const label of ['Add administrator', 'Change password', 'Create API key', 'services:read', 'Expiry']) assert.ok(html.includes(label), label)
   assert.match(html, /minLength="15"/)
   assert.equal((html.match(/At least 15 Unicode characters; at most 1024 UTF-8 bytes\./g) || []).length, 2)
   assert.match(html, /shown only once/i)
-})
-
-test('publisher payload requires exact repositories and converts optional expiry', () => {
-  assert.equal(typeof model.keyPayload, 'function')
-  const form = new FormData()
-  form.set('name', 'publisher'); form.append('scopes', 'publications:write'); form.set('repositories', 'ghcr.io/acme/site,\nghcr.io/acme/worker\nghcr.io/acme/site')
-  assert.deepEqual(model.keyPayload(form), { name: 'publisher', scopes: ['publications:write'], repositories: ['ghcr.io/acme/site', 'ghcr.io/acme/worker'] })
-  form.set('repositories', '')
-  assert.throws(() => model.keyPayload(form), /repository/i)
-  for (const repository of ['ghcr.io/acme/*', 'ghcr.io/acme/site:latest', 'https://ghcr.io/acme/site']) { form.set('repositories', repository); assert.throws(() => model.keyPayload(form), /exact/i) }
-  form.set('repositories', 'ghcr.io/acme/site'); form.set('expiresAt', '2030-01-01T00:00')
-  assert.equal(model.keyPayload(form).expiresAt, new Date('2030-01-01T00:00').toISOString())
-  form.delete('scopes'); assert.throws(() => model.keyPayload(form), /scope/i)
-})
-
-test('publication repository validation matches the GHCR receiver, not arbitrary registries', () => {
-  for (const repository of ['ghcr.io/acme/my__site', 'ghcr.io/acme/my--site']) {
-    const form = new FormData(); form.set('name', 'publisher'); form.append('scopes', 'publications:write'); form.set('repositories', repository)
-    assert.deepEqual(model.keyPayload(form).repositories, [repository])
-  }
-  for (const repository of ['nginx', 'acme/my__site', 'registry.test:5000/acme/my--site', 'GHCR.IO/acme/app']) {
-    const form = new FormData(); form.set('name', 'publisher'); form.append('scopes', 'publications:write'); form.set('repositories', repository)
-    assert.throws(() => model.keyPayload(form), /exact|GHCR/i)
-  }
-})
-
-test('read-only keys reject irrelevant repository restrictions before submission', () => {
-  const form = new FormData(); form.set('name', 'reader'); form.append('scopes', 'services:read'); form.set('repositories', 'ghcr.io/acme/site')
-  assert.throws(() => model.keyPayload(form), /publications:write/i)
+  assert.doesNotMatch(html, /publications:write|Exact image repositories/)
 })
 
 test('admin deletion is unavailable for self or the last admin', () => {
@@ -112,4 +84,17 @@ test('auth requests send explicit same-origin JSON credentials and accept empty 
   assert.equal(requests[0][1].headers['Content-Type'], 'application/json')
   assert.deepEqual(JSON.parse(requests[0][1].body), payload)
   assert.equal(await api.authRequest('/logout', { method: 'POST' }, async () => new Response(null, { status: 204 })), undefined)
+})
+
+test('new keys grant only read access and keep optional expiry validation', () => {
+  const form = new FormData()
+  assert.throws(() => model.keyPayload(form), /key name/i)
+  form.set('name', 'reader')
+  form.append('scopes', 'publications:write')
+  form.set('repositories', 'ghcr.io/acme/site')
+  assert.deepEqual(model.keyPayload(form), { name: 'reader', scopes: ['services:read'], repositories: [] })
+  form.set('expiresAt', '2030-01-01T00:00')
+  assert.equal(model.keyPayload(form).expiresAt, new Date('2030-01-01T00:00').toISOString())
+  form.set('expiresAt', 'yesterday')
+  assert.throws(() => model.keyPayload(form), /future date/i)
 })

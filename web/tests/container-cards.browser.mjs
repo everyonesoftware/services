@@ -13,12 +13,12 @@ if (screenshots) await mkdir(screenshots, { recursive: true })
 const image = 'ghcr.io/everyonesoftware/a-very-long-image-name-for-overflow-verification:latest'
 const container = (name, overrides = {}) => ({ id: name, name, project: 'agent', service: name, image, state: 'running', health: 'healthy', monitorStatus: 'healthy', restartCount: 0, exitCode: 0, oomKilled: false, startedAt: '2026-11-12T09:00:00Z', healthOutput: 'Health check passed.', ...overrides })
 const projects = [
-  { name: 'agent', status: 'healthy', containers: [container('agent', { name: 'agent-web-1', service: 'web', updateAvailable: true, currentDigest: 'sha256:old', proposedDigest: 'sha256:new' }), container('agent-tailscale', { name: 'agent-web-2', service: 'web', image: 'tailscale/tailscale:latest' })] },
+  { name: 'agent', status: 'healthy', containers: [container('agent', { name: 'agent-web-1', service: 'web', updateAvailable: true, updateStatus: 'available', currentDigest: `sha256:${'a'.repeat(64)}`, proposedDigest: `sha256:${'b'.repeat(64)}` }), container('agent-tailscale', { name: 'agent-web-2', service: 'web', image: 'tailscale/tailscale:latest' })] },
   { name: 'audiobookshelf', status: 'running-unverified', containers: [container('audiobookshelf-with-a-long-container-name', { project: 'audiobookshelf', monitorStatus: 'running-unverified', health: '' })] },
   { name: 'missing-project', status: 'missing', containers: [container('missing-with-a-long-container-name', { project: 'missing-project', state: 'missing', monitorStatus: 'missing', health: '', monitorReason: 'Container no longer present.' })] },
   { name: 'unhealthy-project', status: 'unhealthy', containers: [container('unhealthy-with-a-long-container-name', { project: 'unhealthy-project', monitorStatus: 'unhealthy', health: 'unhealthy', monitorReason: 'A long health-check failure reason remains readable without widening the card.' })] },
 ]
-const errors = [], writes = []
+const errors = [], writes = [], reviews = []
 try {
   for (const width of [1200, 800, 641, 640, 390, 320]) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block' })
@@ -27,6 +27,10 @@ try {
     page.on('pageerror', error => errors.push(error.message))
     await page.route('**/api/**', route => {
       const request = route.request(), path = new URL(request.url()).pathname
+      if (request.method() === 'POST' && path === '/api/projects/agent/update-review') {
+        reviews.push(width)
+        return route.fulfill({ json: { project: projects[0] } })
+      }
       if (request.method() !== 'GET') writes.push(`${request.method()} ${path}`)
       const fixtures = {
         '/api/auth/status': { setupRequired: false }, '/api/auth/me': { user: { id: 'cards-fixture', username: 'Layout fixture', role: 'admin' } },
@@ -102,8 +106,10 @@ try {
     const monitorURL = page.url()
     await agent.getByRole('button', { name: 'Review 1 update', exact: true }).click()
     await page.locator('.update-dialog').waitFor()
+    await page.getByText('The registry check did not return one complete image target per service.', { exact: true }).waitFor()
     assert.equal(page.url(), monitorURL, 'Review never navigates')
-    await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+    assert.equal(await page.getByRole('button', { name: 'Confirm & update', exact: true }).count(), 0, 'Conflicting running references must not be offered for apply')
+    await page.getByRole('button', { name: 'Close', exact: true }).click()
     const missing = page.locator('.project-group').filter({ has: page.locator('.project-summary .identity-name', { hasText: 'missing-project' }) })
     await missing.locator('a.project-link').click()
     const missingCard = page.locator('.container-row')
@@ -137,5 +143,6 @@ try {
     await context.close()
   }
   assert.deepEqual(errors, [])
+  assert.deepEqual(reviews, [1200, 800, 641, 640, 390, 320], 'Opening each review should check the registry without applying an update')
   assert.deepEqual(writes, [], 'Layout and cancellation flows must not mutate services')
 } finally { await browser.close(); await server.close() }

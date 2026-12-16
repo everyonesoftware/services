@@ -2,6 +2,8 @@ package dashboard
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
@@ -15,24 +17,22 @@ import (
 	"services/internal/updates"
 )
 
-const maxPendingPublicationRepositories = 512
-
 type runningRegistryImage struct {
-	key, repository string
-	digests         []string
+	key     string
+	digests []string
 }
 
 func registryTagIdentity(c groups.Container) runningRegistryImage {
 	if c.ID == "" || !immutableImageID.MatchString(c.ImageID) || c.State != "running" || c.MonitorStatus == "missing" {
 		return runningRegistryImage{}
 	}
-	repository, digests := updates.GHCRRepositoryDigests(c.Image, c.RepoDigests)
+	_, digests := updates.GHCRRepositoryDigests(c.Image, c.RepoDigests)
 	if len(digests) == 0 {
 		return runningRegistryImage{}
 	}
 	slices.Sort(digests)
-	key := digestID(c.Image + "\x00" + c.ImageID + "\x00" + strings.Join(digests, "\x00"))
-	return runningRegistryImage{key: key, repository: repository, digests: digests}
+	hash := sha256.Sum256([]byte(c.Image + "\x00" + c.ImageID + "\x00" + strings.Join(digests, "\x00")))
+	return runningRegistryImage{key: hex.EncodeToString(hash[:]), digests: digests}
 }
 
 func (s *Server) liveRegistryTagContainers(ctx context.Context) ([]groups.Container, error) {
@@ -57,9 +57,8 @@ func (s *Server) attachRegistryTags(containers []groups.Container) {
 }
 
 type registryTagSweepRequest struct {
-	scheduled    bool
-	observed     []groups.Container
-	repositories map[string]struct{} // nil means all projects
+	scheduled bool
+	observed  []groups.Container
 }
 
 // PollRegistryTags starts from the update monitor's fresh Engine observation.
@@ -79,45 +78,6 @@ func (s *Server) queueRegistryTags(ctx context.Context) {
 			s.checkRegistryTags(ctx, registryTagSweepRequest{})
 		}()
 	default:
-	}
-}
-
-// Keep repository notifications separate from the all-project queue. Notices
-// arriving during a sweep are coalesced into the next batch, not dropped.
-func (s *Server) queuePublishedRegistryTags(repository string) {
-	if s.source == nil && s.actionSource == nil {
-		return
-	}
-	s.publicationTagsMu.Lock()
-	defer s.publicationTagsMu.Unlock()
-	if s.publicationTagsPending == nil {
-		s.publicationTagsPending = make(map[string]struct{})
-	}
-	// Bound pending work; the normal scheduled scan remains the fallback.
-	if len(s.publicationTagsPending) < maxPendingPublicationRepositories {
-		s.publicationTagsPending[repository] = struct{}{}
-	}
-	if !s.publicationTagsActive {
-		s.publicationTagsActive = true
-		go s.refreshPublishedRegistryTags()
-	}
-}
-
-func (s *Server) refreshPublishedRegistryTags() {
-	for {
-		s.publicationTagsMu.Lock()
-		batch := s.publicationTagsPending
-		s.publicationTagsPending = nil
-		if len(batch) == 0 {
-			s.publicationTagsActive = false
-			s.publicationTagsMu.Unlock()
-			return
-		}
-		s.publicationTagsMu.Unlock()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		s.checkRegistryTags(ctx, registryTagSweepRequest{repositories: batch})
-		cancel()
 	}
 }
 
@@ -164,11 +124,7 @@ func (s *Server) checkRegistryTags(ctx context.Context, request registryTagSweep
 			continue
 		}
 		attempts[key] = s.registryTagAttempts[key]
-		if request.repositories != nil {
-			if _, requested := request.repositories[image.repository]; !requested {
-				continue
-			}
-		}
+
 		if saved, ok := s.registryTagCache.get(key); ok && (saved.CheckedAt.After(startedAt) || (request.scheduled && startedAt.Sub(saved.CheckedAt) < 6*time.Hour)) {
 			continue
 		}

@@ -7,7 +7,6 @@ using var restored=new ServicesClient(args[0],token);Require((await restored.MeA
 var projects=await client.ProjectsAsync(default);Require(projects.Length==1&&projects[0].Name=="native-fixture","actual inventory");
 var monitor=await client.MonitorAsync(default);Require(monitor.Health(DateTimeOffset.UtcNow)=="Monitoring connected","actual monitor connected: "+monitor.Health(DateTimeOffset.UtcNow));
 Require((await client.OperationsAsync(default)).Length==0,"initial Activity");
-var publishers=await client.PublishersAsync(default);Require(!publishers.Available,"unconfigured publisher honestly unavailable");
 await client.CheckImagesAsync(default);
 projects=await client.ProjectsAsync(default);Require(projects[0].CanUpdate,"actual compose metadata update eligibility");
 var page=await client.LogsAsync(new("native-fixture"),default);Require(page.Entries.Any(e=>e.Message=="native boundary evidence"),"actual dashboard bounded logs");
@@ -21,4 +20,4 @@ Require(operation.UpdateTargets.SequenceEqual([expected]),"Go acknowledgement co
 var recorded=(await client.OperationsAsync(default)).Single();
 Require(recorded.Id==operation.Id&&recorded.UpdateTargets.SequenceEqual([expected]),"Activity readback contains the exact approved target only");
 await client.LogoutAsync(default);bool expired=false;restored.Expired+=()=>expired=true;try{await restored.MeAsync(default);throw new Exception("revoked session accepted");}catch(SessionExpiredException){}Require(expired,"401 session expiration");
-Console.WriteLine("PASS: real Go dashboard auth / cookie restore / projects / monitor / Activity / publisher availability / image check / reviewed-operation protocol / logs / logout revocation");
+Console.WriteLine("PASS: real Go dashboard auth / cookie restore / projects / monitor / Activity / image check / reviewed-operation protocol / logs / logout revocation");

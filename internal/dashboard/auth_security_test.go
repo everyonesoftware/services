@@ -10,48 +10,6 @@ import (
 	"testing"
 )
 
-func TestManagedPublisherKeysAreRepositoryScopedAndRevocable(t *testing.T) {
-	s, store := securedServer(t)
-	receiver := &publicationReceiver{}
-	if err := s.ConfigurePublicationReceiver(receiver); err != nil {
-		t.Fatal(err)
-	}
-	key, token, err := store.CreateKey("ci", []string{"publications:write"}, []string{"ghcr.io/acme/app"}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := publicationBody(t)
-	if w := publicationRequest(t, s, body, token); w.Code != 200 || receiver.calls != 1 {
-		t.Fatalf("ingest=%d calls=%d %s", w.Code, receiver.calls, w.Body.String())
-	}
-	other := strings.Replace(body, `"repository":"ghcr.io/acme/app"`, `"repository":"ghcr.io/acme/other"`, 1)
-	if w := publicationRequest(t, s, other, token); w.Code != 403 || receiver.calls != 1 {
-		t.Fatalf("scope=%d calls=%d", w.Code, receiver.calls)
-	}
-	if err := store.RevokeKey(key.ID); err != nil {
-		t.Fatal(err)
-	}
-	if w := publicationRequest(t, s, body, token); w.Code != 401 || receiver.calls != 1 {
-		t.Fatalf("revoked=%d calls=%d", w.Code, receiver.calls)
-	}
-}
-func TestLegacyPublisherCannotBypassApplicationAuthorization(t *testing.T) {
-	s, _ := securedServer(t)
-	receiver := &publicationReceiver{}
-	if err := s.ConfigurePublicationNotifications(notificationToken, []string{"ghcr.io/acme/app"}, receiver); err != nil {
-		t.Fatal(err)
-	}
-	if w := publicationRequest(t, s, publicationBody(t), notificationToken); w.Code != 200 {
-		t.Fatalf("legacy ingest=%d %s", w.Code, w.Body.String())
-	}
-	for _, path := range []string{"/api/projects", "/api/auth/users", "/api/auth/keys", "/api/containers/id/update", "/api/unknown"} {
-		for _, method := range []string{"GET", "POST"} {
-			if w := authRequest(s, method, path, nil, nil, notificationToken); w.Code != 401 {
-				t.Errorf("legacy %s %s=%d", method, path, w.Code)
-			}
-		}
-	}
-}
 func adminSession(t *testing.T, s *Server) *http.Cookie {
 	t.Helper()
 	w := authRequest(s, "POST", "/api/auth/setup", map[string]string{"username": "admin", "password": "a sufficiently long password", "setupToken": "test-bootstrap-token-that-is-at-least-32-bytes"}, nil, "")

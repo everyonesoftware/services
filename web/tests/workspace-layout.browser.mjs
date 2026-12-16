@@ -10,9 +10,9 @@ await server.listen()
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true })
 const screenshots = process.env.WORKSPACE_SCREENSHOT_DIR
 if (screenshots) await mkdir(screenshots, { recursive: true })
-const routes = ['monitor', 'activity', 'publishers', 'settings']
-const titles = ['Services', 'Activity', 'Publishers', 'Settings']
-const labels = ['Monitor', 'Activity', 'Publishers', 'Settings']
+const routes = ['monitor', 'activity', 'settings']
+const titles = ['Services', 'Activity', 'Settings']
+const labels = ['Monitor', 'Activity', 'Settings']
 const wait = async predicate => {
   for (let attempt = 0; attempt < 150; attempt++) {
     if (await predicate()) return
@@ -38,7 +38,6 @@ async function exercise(viewport) {
       '/api/auth/users': { users: [user] }, '/api/auth/keys': { keys: [] },
       '/api/projects': { projects }, '/api/operations': { operations: [] }, '/api/icons': { available: false, icons: [] },
       '/api/monitor': { connected: !disconnected, lastChecked: new Date().toISOString(), error: disconnected ? 'Fixture engine unavailable' : null, incidents: [], events, notificationConfigured: false },
-      '/api/publishers': { available: true, github: { connected: true, permissionsChecked: true, variablesWrite: true }, tailnet: { clientId: '', audience: '', tags: '' }, connections: [], endpoint: 'https://example.test/api/images/published' },
     }
     return Object.hasOwn(fixtures, path) ? route.fulfill({ json: fixtures[path] }) : route.fulfill({ status: 404 })
   })
@@ -61,7 +60,7 @@ async function exercise(viewport) {
       const g = await geometry()
       assert.equal(g.fontSize, '24px'); assert.equal(g.fontWeight, '600'); assert.equal(g.border, '0px')
       assert.equal(g.overflow, false); assert.equal(g.outerScroll, false)
-      assert.equal(await page.locator('.page-description,.page-heading .publisher-muted').count(), 0)
+      assert.equal(await page.locator('.page-description').count(), 0)
       styles.push(g)
       await capture(routes[i])
     }

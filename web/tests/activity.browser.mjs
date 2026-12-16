@@ -57,7 +57,6 @@ async function exercise(viewport) {
     }
     if (path === '/api/auth/users') return route.fulfill({ json: { users: [] } })
     if (path === '/api/auth/keys') return route.fulfill({ json: { keys: [] } })
-    if (path === '/api/publishers') return route.fulfill({ json: { available: false, connections: [] } })
     return route.fulfill({ status: 404, json: { error: `Unexpected fixture route ${path}` } })
   })
   const ids = () => page.locator('.activity-feed [data-entry-id]').evaluateAll(rows => rows.map(row => row.dataset.entryId))

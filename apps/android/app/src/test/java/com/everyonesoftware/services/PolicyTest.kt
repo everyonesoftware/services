@@ -3,15 +3,6 @@ package com.everyonesoftware.services
 import org.junit.Assert.*
 import org.junit.Test
 class PolicyTest {
- @Test fun publisherAttentionIsSeparateFromHealthyContainersAndFilterSearch() {
-  val publisher = Publisher("pub",Repository("org/repo"),"ghcr.io/org/repo","verified",reconciliation=Reconciliation("awaiting_publication"))
-  assertTrue(publisher.attention)
-  val snapshot = Snapshot(listOf(Project("site","running",listOf(Container("c","app","running")))),Monitor(true),emptyList(),Publishers(true,connections=listOf(publisher)))
-  assertEquals(listOf(publisher),monitorPublisherAttention(snapshot,"Attention","repo"))
-  assertTrue(monitorPublisherAttention(snapshot,"Updates","").isEmpty())
-  assertTrue(monitorPublisherAttention(snapshot,"Attention","unrelated").isEmpty())
-  assertFalse(projectNeedsAttention(snapshot.projects.single()))
- }
  @Test fun staleServerObservationDisablesActionsEvenWhenHttpRefreshSucceeds() {
   val now = java.time.Instant.parse("2026-11-19T06:00:00Z").toEpochMilli()
   assertEquals("stale", monitorConnection(Monitor(true,"2026-11-19T05:58:00Z"),false,now))

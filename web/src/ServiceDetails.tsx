@@ -4,19 +4,16 @@ import { refreshRegistryTags, RegistryTagsError } from './api.ts'
 import { Breadcrumb } from './Breadcrumb.tsx'
 import { ContainerArtwork, ProjectArtwork, ProjectUpdateButton, StatusBadge } from './ProjectGroup.tsx'
 import type { ProjectGroupProps } from './ProjectGroup.tsx'
-import { PublicationDetails } from './PublicationDetails.tsx'
 import { availableServices, canUpdateProject, containerStatus, imageUpdateLabel, imageUpdateOffered, isSnoozed, projectHealthStatus, recentEvents, statusSeverity } from './monitor.ts'
 import { serviceHref } from './navigation.ts'
 import type { Container, MonitorEvent, Project, RegistryTagsResult } from './types.ts'
 import './ServiceDetails.css'
 import { LogsDetailTabs } from './Logs.tsx'
-import { PublisherLinks } from './PublisherReconciliation.tsx'
-import { publishersForContainers } from './publisherReconciliation.ts'
 import { canChangeImage } from './imageChange.ts'
 
 type DetailProps = ProjectGroupProps & { events?: MonitorEvent[]; eventsLoading?: boolean; eventsError?: string; feedback?: ReactNode; onChangeImage?: (container: Container, trigger: HTMLButtonElement) => void; imageChangeDisabled?: boolean }
 const dateLabel = (value?: string) => value && Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString() : 'Not reported'
-const currentContainer = (project: Project, container: Container): Container => project.updateState === 'refreshing' ? { ...container, updateAvailable: false, updatePublication: undefined, updateStatus: undefined, updateError: undefined, updateCheckedAt: undefined, proposedDigest: undefined } : container
+const currentContainer = (project: Project, container: Container): Container => project.updateState === 'refreshing' ? { ...container, updateAvailable: false, updateStatus: undefined, updateError: undefined, updateCheckedAt: undefined, proposedDigest: undefined } : container
 const observedStatus = (container: Container) => containerStatus(container) === 'missing' && isSnoozed(container.monitorSnoozedUntil) ? 'Missing · Snoozed' : containerStatus(container)
 
 function RegistryTags({ id, reference, runningImageId, saved, onRefreshInventory }: { id: string; reference: string; runningImageId: string; saved?: RegistryTagsResult; onRefreshInventory: () => void }) {
@@ -101,7 +98,6 @@ export function ServiceDetail(props: DetailProps) {
     <div className="detail-status">{status}<span>{project.updateState === 'refreshing' ? 'Refreshing inventory after Compose work.' : project.updateState ? 'Compose work is tracked in Activity.' : 'Status reflects the latest observed container health.'}</span></div>
     <LogsDetailTabs key={project.name} project={project} title={project.name} status={status}><div className="detail-grid"><div>
       <section className="detail-section" aria-labelledby="service-containers-title"><div className="section-title"><h2 id="service-containers-title">Containers <span className="count">{project.containers.length}</span></h2><span className="section-note">Open to inspect</span></div><div className="service-containers">{project.containers.map(container => <ContainerLink key={container.name} {...props} container={container} />)}</div>{project.containers.length === 0 && <p className="detail-empty">No containers reported for this service.</p>}</section>
-      <PublisherLinks connections={props.publishers ?? []} />
       <ServiceEvents {...props} />
     </div><aside>
       <section className="detail-section" aria-labelledby="service-details-title"><div className="section-title"><h2 id="service-details-title">Service details</h2></div><dl className="detail-panel detail-facts"><Fact label="Compose project">{project.name === 'Standalone' ? 'Not grouped by Docker Compose' : <code>{project.name}</code>}</Fact><Fact label="Compose services">{services.size || 'Not reported'}</Fact><Fact label="Containers">{project.containers.length}</Fact><Fact label="Monitoring">Container health and image changes</Fact></dl></section>
@@ -123,7 +119,6 @@ export function ContainerDetail({ container: rawContainer, onRefreshInventory, .
     <div className="detail-status">{status}<span>{container.monitorReason || (container.health ? `Health check: ${container.health}` : 'No health check is configured; running does not confirm application health.')}</span></div>
     <LogsDetailTabs key={`${project.name}/${container.id}`} project={project} container={container.id} title={container.name} status={status}><div className="detail-grid container-inspection"><div>
       <section className="detail-section" aria-labelledby="container-runtime-title"><div className="section-title"><h2 id="container-runtime-title">Runtime</h2></div><dl className="detail-panel container-facts runtime-facts"><Fact label="State">{container.state}</Fact><Fact label="Health check">{container.health || 'Not configured'}</Fact><Fact label="Restarts">{container.restartCount ?? 'Not reported'}</Fact><Fact label="Exit code">{container.exitCode ?? 'Not reported'}</Fact><Fact label="OOM killed">{container.oomKilled === undefined ? 'Not reported' : container.oomKilled ? 'Yes' : 'No'}</Fact><Fact label="Started">{dateLabel(container.startedAt)}</Fact></dl></section>
-      <PublisherLinks connections={publishersForContainers(props.publishers ?? [], [container])} />
       <section className="detail-section health-output" aria-labelledby="container-health-title"><div className="section-title"><h2 id="container-health-title">Health output</h2><span className="section-note">Latest reported check</span></div><pre>{container.healthOutput || 'No health-check output reported.'}</pre></section>
       <section className="detail-section" aria-labelledby="container-image-title">
         <div className="section-title"><h2 id="container-image-title">Image</h2></div>
@@ -139,7 +134,6 @@ export function ContainerDetail({ container: rawContainer, onRefreshInventory, .
             <Fact label="Image checked">{dateLabel(container.updateCheckedAt)}</Fact>
           </dl>
           {!container.currentDigest && !!container.imageId && <p className="image-check-note">Docker did not report a repository digest for the running image.</p>}
-          <PublicationDetails containers={[container]} />
           {container.updateError && <p className="notice danger">Image check: {container.updateError}</p>}
           {canChangeImage(project, container) && props.onChangeImage && <button className="button primary image-change-panel-action" type="button" disabled={!!project.updateState || props.actionsDisabled || props.imageChangeDisabled} onClick={event => props.onChangeImage?.(container, event.currentTarget)}>Change image…</button>}
         </div>

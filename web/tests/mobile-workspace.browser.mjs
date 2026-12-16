@@ -10,19 +10,20 @@ await server.listen()
 const browser = await chromium.launch({ ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: process.env.BROWSER_CHANNEL || 'msedge' }), headless: true })
 const screenshots = process.env.MOBILE_SCREENSHOT_DIR
 if (screenshots) await mkdir(screenshots, { recursive: true })
-const pages = ['monitor', 'activity', 'publishers', 'settings']
-const names = ['Monitor', 'Activity', 'Publishers', 'Settings']
-const titles = ['Services', 'Activity', 'Publishers', 'Settings']
+const pages = ['monitor', 'activity', 'settings']
+const names = ['Monitor', 'Activity', 'Settings']
+const titles = ['Services', 'Activity', 'Settings']
 async function exercise(viewport) {
   const context = await browser.newContext({ viewport, serviceWorkers: 'block' })
   const page = await context.newPage()
-  const errors = [], writes = []
+  const errors = [], writes = [], publisherRequests = []
   page.on('pageerror', error => errors.push(error.message))
   let signedIn = true
   const user = { id: 'mobile-admin', username: 'Layout fixture', role: 'admin' }
   const projects = Array.from({ length: 25 }, (_, i) => ({ name: `sample-${i}`, status: 'healthy', containers: [{ id: `c-${i}`, name: `sample-${i}-web-1`, service: 'web', project: `sample-${i}`, image: 'nginx:stable', state: 'running', health: 'healthy', updateAvailable: i === 0 }] }))
   await context.route('**/api/**', async route => {
     const req = route.request(), path = new URL(req.url()).pathname
+    if (path.startsWith('/api/publishers')) publisherRequests.push(path)
     if (req.method() !== 'GET') writes.push(`${req.method()} ${path}`)
     if (path === '/api/auth/logout') { signedIn = false; return route.fulfill({ status: 204 }) }
     if (path === '/api/auth/me' && !signedIn) return route.fulfill({ status: 401, json: { error: 'Signed out' } })
@@ -31,7 +32,6 @@ async function exercise(viewport) {
       '/api/auth/users': { users: [user] }, '/api/auth/keys': { keys: [] },
       '/api/projects': { projects }, '/api/icons': { available: false, icons: [] }, '/api/operations': { operations: [] },
       '/api/monitor': { connected: true, lastChecked: new Date().toISOString(), incidents: [], events: projects.map((p, i) => ({ id: `e-${i}`, kind: 'healthy', project: p.name, name: 'web', message: 'Sample health observation', time: new Date().toISOString() })), notificationConfigured: false },
-      '/api/publishers': { available: true, github: { connected: true, permissionsChecked: true, variablesWrite: true }, tailnet: { clientId: '', audience: '', tags: '' }, connections: [], endpoint: 'https://example.test/api/images/published' },
     }
     return Object.hasOwn(fixtures, path) ? route.fulfill({ json: fixtures[path] }) : route.fulfill({ status: 404 })
   })
@@ -48,9 +48,19 @@ async function exercise(viewport) {
       assert.equal(await page.locator('.mobile-navigation').isVisible(), true, 'Shared labeled bottom navigation replaces mobile sidebar')
       assert.equal(await page.locator('.app-sidebar').isVisible(), false)
       assert.deepEqual(await nav.getByRole('link').allTextContents().then(a => a.map(s => s.trim())), names)
-      const targets = await nav.getByRole('link').evaluateAll(a => a.map(e => ({ height: e.getBoundingClientRect().height, font: parseFloat(getComputedStyle(e).fontSize) })))
+      const targets = await nav.getByRole('link').evaluateAll(a => a.map(e => ({ height: e.getBoundingClientRect().height, width: e.getBoundingClientRect().width, font: parseFloat(getComputedStyle(e).fontSize) })))
       assert.ok(targets.every(a => a.height >= 48 && a.font >= 12))
+      assert.ok(targets.reduce((width, target) => width + target.width, 0) >= viewport.width - 20, 'The three links fill the rail without an empty fourth column')
     } else assert.equal(await page.locator('.mobile-navigation').isVisible(), false)
+    for (const hash of ['#publishers', '#publishers/legacy-connection']) {
+      await page.goto(server.resolvedUrls.local[0] + hash)
+      await page.getByRole('heading', { name: 'Page not found', exact: true }).waitFor()
+      await page.getByRole('link', { name: 'Back to Monitor', exact: true }).click()
+      await page.getByRole('heading', { name: 'Services', exact: true }).waitFor()
+      await page.locator('.project-group').first().waitFor()
+    }
+    assert.equal(await page.getByRole('link', { name: 'Publishers', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('region', { name: 'Publisher attention' }).count(), 0)
     await page.evaluate(() => { window.__mobileLayoutMarker = 'mounted' })
     const headerBoxes = []
     for (let i = 0; i < pages.length; i++) {
@@ -106,6 +116,7 @@ async function exercise(viewport) {
       await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor()
       assert.deepEqual(writes, ['POST /api/auth/logout'])
     } else assert.deepEqual(writes, [])
+    assert.deepEqual(publisherRequests, [])
     assert.deepEqual(errors, [])
     console.log(`PASS shared mobile workspace ${viewport.width}x${viewport.height}: all pages, nav, typography, forms, scrolling, signout`)
   } finally { await context.close() }

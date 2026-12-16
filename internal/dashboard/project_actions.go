@@ -61,7 +61,7 @@ func (s *Server) projectUpdate(w http.ResponseWriter, r *http.Request) {
 			return errors.New("Docker engine unavailable")
 		}
 		if s.updates != nil {
-			s.updates.Apply(containers)
+			s.updates.ApplyCached(containers)
 		}
 		var members []groups.Container
 		changed := false

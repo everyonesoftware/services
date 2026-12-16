@@ -29,17 +29,14 @@ class NativeFlowTest {
   instrumentation.uiAutomation.takeScreenshot().useBitmap { bitmap -> File(directory,"$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) } }
  }
  private fun Bitmap.useBitmap(block: (Bitmap)->Unit) { try { block(this) } finally { recycle() } }
- @Test fun authenticatedInventoryPublisherRoutingScopedLogsAndRevocation() {
+ @Test fun authenticatedInventoryScopedLogsAndRevocation() {
   Fixture().use { fixture ->
    compose.waitUntil(30_000) { !model().restoring }
    compose.runOnIdle { model().signOut(); model().serverInput=fixture.origin; model().usernameInput="operator"; model().connect("fixture-only") }
    compose.waitUntil(30_000) { model().snapshot!=null && !model().busy }
-   compose.onNodeWithText("Publisher attention").assertExists()
+   compose.onNodeWithText("Publisher attention").assertDoesNotExist()
+   compose.onNodeWithText("Publishers").assertDoesNotExist()
    capture("monitor")
-   compose.onNodeWithText("Inspect publisher →").performClick()
-   compose.onNodeWithText("Integration needs attention").assertExists()
-   compose.onNodeWithText("Reconciliation: awaiting_publication").assertExists()
-   capture("publisher")
    compose.onNode(hasText("Monitor") and hasClickAction()).performClick()
    compose.onNodeWithText("Search projects or containers").performScrollTo().performTextInput("fixture-project")
    compose.onNode(hasText("fixture-project") and !hasSetTextAction()).performScrollTo().performClick()
@@ -69,7 +66,7 @@ class NativeFlowTest {
    compose.runOnIdle { model().refresh() }
    compose.waitUntil(30_000) { model().api==null }
    assertNull(model().snapshot)
-   assertTrue(fixture.paths.none { it.endsWith("/update") || it=="/api/updates/check" })
+   assertTrue(fixture.paths.none { it.endsWith("/update") || it=="/api/updates/check" || it.startsWith("/api/publishers") })
    assertTrue(fixture.failures.toString(), fixture.failures.isEmpty())
   }
  }
@@ -213,7 +210,6 @@ class NativeFlowTest {
     }
     "/api/monitor" -> """{"connected":true,"lastChecked":"${Instant.now()}","error":null,"incidents":[],"events":[]}"""
     "/api/operations" -> """{"operations":[]}"""
-    "/api/publishers" -> """{"available":true,"connections":[{"id":"publisher-one","repository":{"fullName":"fixture/repository","id":1},"imageRepository":"ghcr.io/fixture/repository","state":"verified","reconciliation":{"state":"awaiting_publication","message":"Waiting for publication after rename"}}]}"""
     "/api/logs" -> {
      if(!path.contains("container=container-one") || !path.contains("project=fixture-project")) failures+="Log scope mismatch"
      when {

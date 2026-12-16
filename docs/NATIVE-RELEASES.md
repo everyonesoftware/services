@@ -1,12 +1,12 @@
 # Native release operations
 
-Services uses one `verify-and-publish.yml` workflow, with validation, one Android job, one Windows job, the existing server publication/notification chain, and a final native release/download refresh job. The explicit `services-connection-test` workflow remains separate and manual.
+Services uses one `verify-and-publish.yml` workflow, with validation, one Android job, one Windows job, the server GHCR publication job, and a final native release/download refresh job.
 
 ## Selection and versions
 
-`node scripts/native-selection.mjs` reads GitHub through `gh`, scans paginated stable releases, downloads and hashes the actual assets, verifies manifests and the fully resolved tag source, then compares each platform's last verified published source to the checkout using real Git ancestry and NUL-delimited diffs. No release means that platform needs its first build. Missing history, divergent sources, malformed metadata, transport failures and invalid asset bytes fail closed. A newer published revision suppresses stale runs. Documentation and the exact `scripts/current-downloads.mjs` / `scripts/current-downloads.test.mjs` paths alone do not rebuild apps; unknown inputs conservatively affect every component. Shared workflow and native release/selection tooling changes affect every component rather than relying on source-section heuristics that could falsely skip a build. Native directories affect only their platform; Go/web/container and publisher integration inputs affect the server. Selection never advances a publication baseline.
+`node scripts/native-selection.mjs` reads GitHub through `gh`, scans paginated stable releases, downloads and hashes the actual assets, verifies manifests and the fully resolved tag source, then compares each platform's last verified published source to the checkout using real Git ancestry and NUL-delimited diffs. No release means that platform needs its first build. Missing history, divergent sources, malformed metadata, transport failures and invalid asset bytes fail closed. A newer published revision suppresses stale runs. Documentation and the exact `scripts/current-downloads.mjs` / `scripts/current-downloads.test.mjs` paths alone do not rebuild apps; unknown inputs conservatively affect every component. Shared workflow and native release/selection tooling changes affect every component rather than relying on source-section heuristics that could falsely skip a build. Native directories affect only their platform; Go/web/container and publication evidence inputs affect the server. Selection never advances a publication baseline.
 
-Server baselines use paginated completed main push/dispatch runs and the successful `Server` job, not the workflow conclusion: failed notification retries must not cause a duplicate container push. All existing immutable notification capture, persisted retry payload, root digest, federated tailnet authentication and sender retry/security behavior remain unchanged.
+Server baselines use paginated completed main push/dispatch runs and the successful `Server` job, not the workflow conclusion: a failure in another job must not cause a duplicate container push. The workflow retains `published.json` as `services-publish-<run>-<attempt>` for 30 days, with the actual pushed tags and root digest, numeric version, exact source revision, and run provenance. It does not forward this evidence to a running Services instance.
 
 Dispatch `component` limits selection to `all`, `android`, `windows`, `server`, or `maintenance`. Explicit `android` and `windows` targets evaluate only that platform, even before either platform has published; there is no first-release exception that selects the other platform. It does not force unchanged builds or downgrades. Maintenance refreshes the existing download inventory without a rebuild. Pushes and PRs select automatically. Each selected platform publishes independently of whether the server or another native platform succeeded; unchanged or failed native outputs retain their previous release and version. The final native job restores only successful build inventories and refreshes download tables even on docs-only runs.
 
@@ -63,7 +63,7 @@ Current-download discovery verifies actual bytes and provenance, not asset names
 ```sh
 node --test scripts/native-*.test.mjs scripts/current-downloads*.test.mjs
 node --test scripts/*.test.mjs
-go test ./internal/githubapp
+
 ```
 
 Tests use real temporary Git repositories for ancestry/diff decisions and injected `gh` boundaries for publication/download policies. Local boundary tests do not establish hosted signing, Velopack installation, desktop launch, screenshot or uninstall acceptance: those require the actual Windows and signed Android CI gates. This tooling itself never creates keys, commits, pushes or modifies remotes unless explicitly run in publication mode.

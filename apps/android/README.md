@@ -4,10 +4,9 @@ A native Kotlin / Jetpack Compose client for an existing Services server. It doe
 
 ## Experience
 
-- Project-first Monitor with search, All / Updates / Attention filters, publisher attention independent of container health, and project/container detail pages.
+- Project-first Monitor with search, All / Updates / Attention filters, and project/container detail pages.
 - Overview and scoped Logs detail tabs. Logs use opaque server cursors, bounded history, upward loading, paused live follow, explicit reset/rotation errors and source warnings. Leaving the screen cancels its reads.
 - Activity shows server operations and monitor events. Reviewing a project checks the registry without changing containers; approval submits only the exact displayed service references and digests. A server without fresh review support cannot accept updates from this app. If acceptance is uncertain, inspect Activity before starting a new review; the app does not resubmit.
-- Publishers exposes identity, publication and reconciliation status. Provisioning, approvals, repair and deletion remain in web management.
 - Settings starts with Current Version before Connection. Updates use explicit Check now → Download update → Install update, grouped source-derived What’s new and nested Commit details. No automatic download/install. Android keeps the final installation consent.
 
 Server sessions are separate from the app-update transport. Passwords are used only for login, not stored. Session cookies are encrypted with an Android Keystore key in private preferences, and backup is disabled. Failed replacement login preserves the existing connection. A 401 invalidates the old client and clears its inventory/session; stale screens cannot perform operations against a replacement server.
@@ -29,7 +28,7 @@ Use a task-owned emulator or test device. Set an explicit serial for installs an
 ANDROID_SERIAL=emulator-5554 bash apps/android/gradlew -p apps/android :app:connectedDebugAndroidTest --no-daemon
 ```
 
-Instrumented tests exercise the real native shell, encrypted session roundtrip, response-body threading, and authenticated inventory → publisher → scoped logs → failed-login preservation → revocation against an explicit loopback HTTP fixture. This fixture does not operate a production Docker host. It is not a signed-APK upgrade test. Screen captures are written under the target app’s external files `evidence/`; inspect them independently—successful semantic assertions do not prove a visible, unoccluded screenshot or large-font layout.
+Instrumented tests exercise the real native shell, encrypted session roundtrip, response-body threading, and authenticated inventory → scoped logs → failed-login preservation → revocation against an explicit loopback HTTP fixture. This fixture does not operate a production Docker host. It is not a signed-APK upgrade test. Screen captures are written under the target app’s external files `evidence/`; inspect them independently—successful semantic assertions do not prove a visible, unoccluded screenshot or large-font layout.
 
 The single repository workflow runs unit/lint/source checks and emulator tests in the Android build job before signed packaging. It retains reports and screenshots as `services-android-smoke-<SHA>` artifacts.
 

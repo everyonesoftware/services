@@ -37,10 +37,9 @@ test('shared header stylesheet preserves approved geometry with shell-resistant 
   assert.match(css, /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*\.app-content \.page-heading\.unified-page-header \.heading-actions\s*\{\s*flex-basis:\s*100%;/)
 })
 
-const pageProps = { user: { id: 'admin', username: 'Administrator', role: 'admin' }, onBack() {}, onAccounts() {}, onPublishers() {}, onLogout() {}, onPasswordChanged() {} }
+const pageProps = { user: { id: 'admin', username: 'Administrator', role: 'admin' }, onBack() {}, onAccounts() {}, onLogout() {}, onPasswordChanged() {} }
 
 for (const [module, name, title, actions] of [
-  ['Publishers', 'Publishers', 'Publishers', ['Refresh', 'Connect repository']],
   ['AuthAccounts', 'AuthAccounts', 'Settings', []],
 ]) {
   test(`${name} uses the shared title-only header with its existing actions`, async () => {
@@ -53,11 +52,6 @@ for (const [module, name, title, actions] of [
     assert.deepEqual([...header.matchAll(/<button[^>]*>([^<]+)<\/button>/g)].map(match => match[1]), actions)
     assert.doesNotMatch(header, /<p|page-description|publisher-muted/)
     assert.doesNotMatch(html, /Manage administrator access and API credentials\./)
-    if (name === 'Publishers') {
-      const source = readFileSync(new URL('./Publishers.tsx', import.meta.url), 'utf8')
-      assert.match(source, /<PageHeader title=\{step === null \? 'Publishers' : 'Connect an image publisher'\}/)
-      assert.doesNotMatch(source, /Receive image updates directly from your publishing workflows\./)
-    }
   })
 }
 

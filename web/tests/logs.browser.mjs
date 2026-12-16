@@ -25,7 +25,6 @@ async function exercise(viewport) {
     if (path === '/api/monitor') return route.fulfill({ json: { connected: true, lastChecked: new Date().toISOString(), incidents: [], events: [], notificationConfigured: false } })
     if (path === '/api/icons') return route.fulfill({ json: { available: false, icons: [] } })
     if (path === '/api/operations') return route.fulfill({ json: { operations: [] } })
-    if (path === '/api/publishers') return route.fulfill({ json: { available: false, connections: [] } })
     if (path === '/api/logs') {
       const query = Object.fromEntries(url.searchParams); requests.push(query)
       if (delayed && query.container === 'worker/id') await new Promise(resolve => setTimeout(resolve, 500))

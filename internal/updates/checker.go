@@ -17,8 +17,8 @@ const maxBackgroundRegistryWorkers = 4
 const maxBackgroundRegistryQueue = 64
 const maxProjectReviewLookups = 4
 
-const defaultPollInterval = 6 * time.Hour
-const defaultFailureRetryInterval = 15 * time.Minute
+const defaultPollInterval = 24 * time.Hour
+const defaultFailureRetryInterval = defaultPollInterval
 
 var errCheckSuperseded = errors.New("registry check was superseded; retry to verify the current tag")
 
@@ -53,6 +53,7 @@ type Checker struct {
 	workers          int
 	nextCheck        uint64
 	reviewSlots      chan struct{}
+	lastPoll         time.Time // Used only without durable registry state.
 }
 
 func NewChecker(registry Registry, interval time.Duration) *Checker {
@@ -385,31 +386,6 @@ func (c *Checker) reviewSnapshot(ctx context.Context, containers []groups.Contai
 	return nil
 }
 
-func (c *Checker) Run(ctx context.Context, source ContainerSource, onPoll func(context.Context, []groups.Container)) {
-	poll := func() {
-		containers, err := source.Containers()
-		if err != nil {
-			log.Printf("update monitor could not read Docker containers: %v", err)
-			return
-		}
-		c.Apply(containers)
-		if onPoll != nil {
-			go onPoll(ctx, containers)
-		}
-	}
-	poll()
-	ticker := time.NewTicker(c.retryInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			poll()
-		}
-	}
-}
-
 func (c *Checker) checkNow(ctx context.Context, image string) error {
 	ref, err := parseReference(image)
 	if err != nil {
@@ -472,7 +448,7 @@ func (c *Checker) reserve(ctx context.Context, refs []imageReference, expected *
 	} else {
 		for _, ref := range refs {
 			result := c.results[ref.key()]
-			if expected != nil && (result.active || result.checkedAt.After(scheduledAt)) {
+			if !scheduledAt.IsZero() && (result.active || result.checkedAt.After(scheduledAt)) {
 				return nil, errCheckSuperseded
 			}
 			c.nextCheck++

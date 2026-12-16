@@ -1,10 +1,5 @@
 package com.everyonesoftware.services
 
-fun monitorPublisherAttention(snapshot: Snapshot?, filter: String, query: String): List<Publisher> =
- if (filter == "Updates") emptyList() else snapshot?.publishers?.connections.orEmpty().filter {
-  it.attention && (it.repository.fullName.contains(query,true) || it.imageRepository.contains(query,true))
- }
-
 fun monitorConnection(monitor: Monitor?, requestError: Boolean, now: Long = System.currentTimeMillis()): String {
  if(monitor==null) return if(requestError) "disconnected" else "connecting"
  if(!monitor.connected) return "disconnected"

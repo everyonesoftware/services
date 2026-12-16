@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"services/internal/dashboard"
-	"services/internal/updates"
 )
 
 func TestAuthenticationStartupCreatesPersistentLocalSetupToken(t *testing.T) {
@@ -66,19 +65,4 @@ func TestAuthenticationStartupRejectsMissingStorageAndMalformedToken(t *testing.
 	if store, err := configureAuthenticationAt(dashboard.New(nil, 1), dir); err == nil || store != nil {
 		t.Fatal("accepted invalid setup token")
 	}
-}
-
-func TestManagedPublicationStoreNeedsNoEnvironmentCredential(t *testing.T) {
-	dir := t.TempDir()
-	handler := dashboard.New(publicationConfigSource{}, 1)
-	authentication, err := configureAuthenticationAt(handler, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer authentication.Close()
-	store, err := configurePublicationsAt(handler, updates.NewChecker(nil, 0), dir, "", nil)
-	if err != nil || store == nil {
-		t.Fatalf("managed receiver: %v", err)
-	}
-	defer store.Close()
 }

@@ -46,12 +46,7 @@
 .app-content .group-summary { min-height: 63px; padding: 12px 16px; }
 .app-content .container-summary { padding-top: 10px; padding-bottom: 10px; }
 .app-content .status-badge.good { background: transparent; border-color: transparent; }
-.app-content .auth-card, .app-content .publisher-panel, .app-content .publisher-connection { border-radius: 6px; }
-.app-content .publisher-panel-head h2 { font-size: 15px; }
-.publisher-list-heading { margin: 0 0 16px; display: flex; justify-content: space-between; align-items: center; gap: 16px; }
-.publisher-list-heading .publisher-muted { margin-top: 0; }
-.publisher-list-heading > a { display: inline-flex; align-items: center; min-height: 44px; font-size: 12px; color: var(--muted); }
-.app-content .publisher-connections { gap: 10px; }
+.app-content .auth-card { border-radius: 6px; }
 .account-sections { display: flex; gap: 24px; border-bottom: 1px solid var(--border); margin-bottom: 24px; }
 .account-sections button { min-height: 44px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 12px 0; color: var(--muted); font-size: 12px; font-weight: 600; }
 .account-sections button[aria-pressed="true"] { color: var(--teal); border-bottom-color: var(--teal); }
@@ -62,14 +57,6 @@
 .signout-card .notice { margin: 0; }
 .app-content .auth-form:not(.key-form) { max-width: 520px; }
 .app-content .auth-form input { min-width: 0; }
-@media (max-width: 1050px) {
-  .app-content .publisher-wizard { grid-template-columns: minmax(0, 1fr); }
-  .app-content .publisher-steps { display: flex; gap: 4px; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); padding: 10px; }
-  .app-content .publisher-steps li { padding: 5px; font-size: 10px; gap: 5px; white-space: nowrap; }
-  .app-content .publisher-steps .publisher-aside { display: none; }
-  .app-content .publisher-review { grid-template-columns: minmax(0, 1fr); }
-  .app-content .publisher-connection-head { flex-wrap: wrap; }
-}
 @media (max-width: 950px) {
   .app-content > .workspace { padding: 25px; }
   .app-content .toolbar { align-items: stretch; flex-direction: column; }
@@ -107,11 +94,6 @@
   .app-content .container-inspection { padding: 12px; }
   .app-content .container-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .app-content .search input { font-size: 16px; }
-  .publisher-list-heading { flex-wrap: wrap; }
-  .app-content .publisher-connection { padding: 16px; }
-  .app-content .publisher-connection-head h2 { font-size: 17px; }
-  .app-content .publisher-step-content { padding: 20px 16px; }
-  .app-content .publisher-footer { padding: 15px 16px; }
   .account-sections { gap: 18px; flex-wrap: wrap; }
   .account-sections button { font-size: 11px; }
   .app-content .auth-card { padding: 16px; }

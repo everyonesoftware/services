@@ -21,7 +21,6 @@ import (
 const sessionCookieName = "services_session"
 
 type authUserContext struct{}
-type authKeyContext struct{}
 
 // ConfigureAuthentication enables fail-closed authorization. Production startup
 // must call this before serving, and must not start if configuration fails.
@@ -57,8 +56,6 @@ func (s *Server) ConfigureAuthentication(store *auth.Store, setupToken string) e
 	return nil
 }
 
-func (s *Server) AuthenticationConfigured() bool { return s.authRequired && s.authStore != nil }
-
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	if !s.authRequired || !(r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/")) {
 		return r, true
@@ -86,11 +83,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*http.Reques
 		}
 		key, err := s.authStore.AuthenticateKey(strings.TrimPrefix(credentials[0], "Bearer "))
 		if err != nil {
-			// Existing notification credentials remain usable only at their original
-			// endpoint. The publication handler still validates them in constant time.
-			if s.publicationLegacy && r.Method == http.MethodPost && r.URL.Path == "/api/images/published" {
-				return r, true
-			}
+
 			if !errors.Is(err, auth.ErrUnauthorized) {
 				http.Error(w, "Authentication unavailable", http.StatusServiceUnavailable)
 			} else {
@@ -106,7 +99,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*http.Reques
 			http.Error(w, "API keys require a server-to-server request on an allowed host", http.StatusForbidden)
 			return r, false
 		}
-		return r.WithContext(context.WithValue(r.Context(), authKeyContext{}, key)), true
+		return r, true
 	}
 	cookie, err := r.Cookie(sessionCookieName)
 	if err != nil || len(cookie.Value) > 512 {
@@ -126,10 +119,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*http.Reques
 		http.Error(w, "Cross-origin action rejected", http.StatusForbidden)
 		return r, false
 	}
-	if r.URL.Path == "/api/images/published" || r.URL.Path == "/api/publishers/callback" {
-		http.Error(w, "A scoped publisher API key is required", http.StatusForbidden)
-		return r, false
-	}
+
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		log.Printf("audit user=%s method=%s path=%s", user.ID, r.Method, r.URL.EscapedPath())
 	}
@@ -148,9 +138,7 @@ func (s *Server) serverClientAllowed(r *http.Request) bool {
 
 func keyRouteAllowed(key auth.APIKey, r *http.Request) bool {
 	for _, scope := range key.Scopes {
-		if scope == "publications:write" && r.Method == http.MethodPost && (r.URL.Path == "/api/images/published" || r.URL.Path == "/api/publishers/callback") {
-			return true
-		}
+
 		if scope == "services:read" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			switch r.URL.Path {
 			case "/api/projects", "/api/monitor", "/api/operations", "/api/icons", "/api/version", "/api/ready":
@@ -350,6 +338,10 @@ func (s *Server) authCreateKey(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt    string   `json:"expiresAt"`
 	}
 	if !authDecode(w, r, &input) {
+		return
+	}
+	if len(input.Scopes) != 1 || input.Scopes[0] != "services:read" || len(input.Repositories) != 0 {
+		http.Error(w, "New API keys must have the services:read scope and no repository restriction", http.StatusBadRequest)
 		return
 	}
 	key, token, err := s.authStore.CreateKey(input.Name, input.Scopes, input.Repositories, input.ExpiresAt)

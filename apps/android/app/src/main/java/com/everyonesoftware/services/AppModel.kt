@@ -7,7 +7,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import java.io.File
 
-data class Snapshot(val projects: List<Project>, val monitor: Monitor, val operations: List<Operation>, val publishers: Publishers)
+data class Snapshot(val projects: List<Project>, val monitor: Monitor, val operations: List<Operation>)
 internal data class UpdateReview(val offer: ProjectUpdateOffer, val result: ProjectUpdateReview? = null)
 class AppModel(application: Application): AndroidViewModel(application) {
  private val store = SessionStore(application)
@@ -85,7 +85,7 @@ class AppModel(application: Application): AndroidViewModel(application) {
   busy = true; val expected = generation; error = null
   operationJob = viewModelScope.launch {
    try {
-    val result = coroutineScope { val projects = async { client.projects() }; val monitor = async { client.monitor() }; val operations = async { client.operations() }; val publishers = async { client.publishers() }; Snapshot(projects.await(),monitor.await(),operations.await(),publishers.await()) }
+    val result = coroutineScope { val projects = async { client.projects() }; val monitor = async { client.monitor() }; val operations = async { client.operations() }; Snapshot(projects.await(),monitor.await(),operations.await()) }
     if (expected == generation) { snapshot = result; stale = false; store.save(SavedSession(client.origin.toString(),user!!.username,client.cookies.export())) }
    } catch (e: Exception) { if (e is CancellationException) throw e; if (expected == generation && !(e is ApiFailure && e.status == 401)) { error = e.message ?: "Refresh failed"; stale = true } }
    finally { if (expected == generation) busy = false }

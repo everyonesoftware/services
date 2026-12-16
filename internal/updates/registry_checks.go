@@ -23,7 +23,11 @@ func (s *PublicationStore) startRegistryCheck(ctx context.Context, ref imageRefe
 		return nil, 0, err
 	}
 	defer tx.Rollback()
-	token, publicationID, err = reserveRegistryCheck(ctx, tx, ref, expected, time.Now())
+	var scheduledAt time.Time
+	if expected != nil {
+		scheduledAt = time.Now()
+	}
+	token, publicationID, err = reserveRegistryCheck(ctx, tx, ref, expected, scheduledAt)
 	if err == nil {
 		err = trimRegistryChecks(ctx, tx)
 	}
@@ -41,13 +45,14 @@ func reserveRegistryCheck(ctx context.Context, tx *sql.Tx, ref imageReference, e
 		return nil, 0, errCheckSuperseded
 	}
 	now := time.Now()
-	if expected == nil {
+	interactive := scheduledAt.IsZero()
+	if interactive {
 		scheduledAt = now
 	}
 	err = tx.QueryRowContext(ctx, `INSERT INTO registry_checks(repository,tag,token,started_at,started_event_id,interactive) VALUES(?,?,randomblob(16),?,?,?)
  ON CONFLICT(repository,tag) DO UPDATE SET token=excluded.token,started_at=excluded.started_at,started_event_id=excluded.started_event_id,interactive=excluded.interactive,event_id=0,digest='',completed_at=0
  WHERE excluded.interactive OR ((registry_checks.completed_at>=registry_checks.started_at OR registry_checks.started_event_id<>excluded.started_event_id OR registry_checks.started_at<=?) AND registry_checks.completed_at<=?)
- RETURNING token`, ref.canonicalRepository(), ref.tag, now.UnixNano(), publicationID, expected == nil, now.Add(-interactiveCheckLease).UnixNano(), scheduledAt.UnixNano()).Scan(&token)
+ RETURNING token`, ref.canonicalRepository(), ref.tag, now.UnixNano(), publicationID, interactive, now.Add(-interactiveCheckLease).UnixNano(), scheduledAt.UnixNano()).Scan(&token)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, 0, errCheckSuperseded
 	}
@@ -150,6 +155,8 @@ func (s *PublicationStore) initRegistryChecks() error {
  started_event_id INTEGER NOT NULL, interactive INTEGER NOT NULL,
  event_id INTEGER NOT NULL DEFAULT 0, digest TEXT NOT NULL DEFAULT '', completed_at INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(repository,tag));
- CREATE INDEX IF NOT EXISTS registry_checks_recency ON registry_checks(started_at DESC,repository,tag);`)
+ CREATE INDEX IF NOT EXISTS registry_checks_recency ON registry_checks(started_at DESC,repository,tag);
+ CREATE TABLE IF NOT EXISTS registry_poll (id INTEGER PRIMARY KEY CHECK (id=1), attempted_at INTEGER NOT NULL);
+ INSERT OR IGNORE INTO registry_poll VALUES (1, 0);`)
 	return err
 }

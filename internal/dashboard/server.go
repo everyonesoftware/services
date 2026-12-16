@@ -29,7 +29,7 @@ type ContainerSource interface {
 }
 
 type UpdateApplier interface {
-	Apply([]groups.Container)
+	ApplyCached([]groups.Container)
 }
 
 type ImmediateUpdateChecker interface {
@@ -48,45 +48,36 @@ type originAuthority struct {
 }
 
 type Server struct {
-	inventoryMu                     sync.Mutex
-	inventoryCompletions            map[string]string
-	publishers                      *publisherIntegration
-	publisherConfigurationAttempted bool
-	authRequired                    bool
-	authStore                       *auth.Store
-	setupTokenHash                  [sha256.Size]byte
-	setupTokenPresent               bool
-	authAttempts                    *loginAttempts
-	publicationLegacy               bool
-	iconStore                       *icons.Store
-	publicationReceiver             PublicationReceiver
-	publicationHandler              http.Handler
-	acknowledgeOperation            func(context.Context, string) error
-	durable                         *operations.Store
-	durableProduction               bool
-	durableProject                  string
-	mutationError                   error
-	source                          ContainerSource
-	actionSource                    ContainerSource
-	logSource                       *logBackend
-	updates                         UpdateApplier
-	registryTagsLookup              func(context.Context, string, []string) ([]string, bool, error)
-	registryTagRequests             chan struct{}
-	registryTagSweep                chan struct{}
-	registryTagQueue                chan struct{}
-	registryTagAttempts             map[string]time.Time // Owned by the sweep gate.
-	publicationTagsMu               sync.Mutex
-	publicationTagsPending          map[string]struct{}
-	publicationTagsActive           bool
-	publicationChecksMu             sync.Mutex
-	publicationChecksPending        map[publicationCheckKey]groups.ImagePublication
-	publicationChecksActive         bool
-	registryTagCache                registryTagCache
-	updater                         ServiceUpdater
-	allowedHosts                    map[string]struct{}
-	publicOrigin                    *originAuthority
-	version                         int
-	mux                             *http.ServeMux
+	inventoryMu          sync.Mutex
+	inventoryCompletions map[string]string
+
+	authRequired         bool
+	authStore            *auth.Store
+	setupTokenHash       [sha256.Size]byte
+	setupTokenPresent    bool
+	authAttempts         *loginAttempts
+	iconStore            *icons.Store
+	acknowledgeOperation func(context.Context, string) error
+	durable              *operations.Store
+	durableProduction    bool
+	durableProject       string
+	mutationError        error
+	source               ContainerSource
+	actionSource         ContainerSource
+	logSource            *logBackend
+	updates              UpdateApplier
+	registryTagsLookup   func(context.Context, string, []string) ([]string, bool, error)
+	registryTagRequests  chan struct{}
+	registryTagSweep     chan struct{}
+	registryTagQueue     chan struct{}
+	registryTagAttempts  map[string]time.Time // Owned by the sweep gate.
+
+	registryTagCache registryTagCache
+	updater          ServiceUpdater
+	allowedHosts     map[string]struct{}
+	publicOrigin     *originAuthority
+	version          int
+	mux              *http.ServeMux
 }
 
 func New(source ContainerSource, version int) *Server {
@@ -132,7 +123,7 @@ func newWithActionsAndOrigin(source ContainerSource, updateApplier UpdateApplier
 	s.registryTagRequests = make(chan struct{}, 3)
 	s.registryTagSweep = make(chan struct{}, 1)
 	s.registryTagQueue = make(chan struct{}, 1)
-	s.registerPublisherRoutes()
+
 	s.mux.HandleFunc("GET /api/icons", s.listIcons)
 	s.mux.HandleFunc("PUT /api/icons", s.putIcon)
 	s.mux.HandleFunc("PUT /api/icons/upload", s.uploadIcon)
@@ -150,7 +141,7 @@ func newWithActionsAndOrigin(source ContainerSource, updateApplier UpdateApplier
 	s.mux.HandleFunc("POST /api/projects/{name}/update", s.projectUpdate)
 	s.mux.HandleFunc("POST /api/projects/{name}/update-review", s.reviewProjectUpdate)
 	s.mux.HandleFunc("POST /api/updates/check", s.checkUpdates)
-	s.mux.HandleFunc("POST /api/images/published", s.imagePublished)
+
 	s.mux.HandleFunc("GET /api/version", s.versionInfo)
 	s.mux.HandleFunc("POST /api/containers/{id}/pull", s.pullContainer)
 	s.mux.HandleFunc("POST /api/containers/{id}/update", s.updateContainer)
@@ -182,6 +173,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Revalidate build metadata for reads without changing other static policies.
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/web-build.json" {
 		w.Header().Set("Cache-Control", "no-cache")
+	}
+	// Retired endpoints must not authenticate, mark old keys as used, or fall
+	// through to static serving. No publisher data is read on this path.
+	if r.URL.Path == "/api/images/published" || r.URL.Path == "/api/publishers" || strings.HasPrefix(r.URL.Path, "/api/publishers/") {
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
+		return
 	}
 	var ok bool
 	r, ok = s.authorize(w, r)
@@ -241,7 +239,7 @@ func (s *Server) projects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.updates != nil {
-		s.updates.Apply(containers)
+		s.updates.ApplyCached(containers)
 	}
 	s.attachRegistryTags(containers)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -283,7 +281,7 @@ func (s *Server) containerAction(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	if s.updates != nil {
-		s.updates.Apply(containers)
+		s.updates.ApplyCached(containers)
 	}
 	var selected *groups.Container
 	for index := range containers {
@@ -371,7 +369,7 @@ func (s *Server) allowedOriginHost(host string) bool {
 	}
 	if address, err := netip.ParseAddr(host); err == nil {
 		address = address.Unmap()
-		if address.IsLoopback() || tailscaleIPv4Prefix.Contains(address) || tailscaleIPv6Prefix.Contains(address) {
+		if address.IsLoopback() {
 			return true
 		}
 	}
@@ -396,11 +394,6 @@ func normalizeAllowedHost(host string) string {
 	}
 	return strings.TrimSuffix(strings.ToLower(host), ".")
 }
-
-var (
-	tailscaleIPv4Prefix = netip.MustParsePrefix("100.64.0.0/10")
-	tailscaleIPv6Prefix = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
-)
 
 func sameOrigin(r *http.Request) bool {
 	origin, ok := requestOrigin(r)

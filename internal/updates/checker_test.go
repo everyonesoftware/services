@@ -181,10 +181,3 @@ func TestCheckDoesNotExposeUpdateWhenLocalRepoDigestIsMissing(t *testing.T) {
 		t.Fatal("missing local RepoDigests must not be treated as an available update")
 	}
 }
-
-func TestNewCheckerUsesSixHourPollAndFifteenMinuteFailureRetry(t *testing.T) {
-	checker := NewChecker(&fakeRegistry{}, 0)
-	if checker.interval != 6*time.Hour || checker.retryInterval != 15*time.Minute {
-		t.Fatalf("checker intervals = (%s, %s), want (6h, 15m)", checker.interval, checker.retryInterval)
-	}
-}

@@ -13,8 +13,8 @@ const server = await createServer({ root: fileURLToPath(new URL('../', import.me
 let browser
 const failures = []
 const user = { id: 'fixture-admin', username: 'Browser fixture', role: 'admin' }
-const routes = ['monitor', 'activity', 'publishers', 'settings']
-const labels = ['Monitor', 'Activity', 'Publishers', 'Settings']
+const routes = ['monitor', 'activity', 'settings']
+const labels = ['Monitor', 'Activity', 'Settings']
 const wait = async (predicate, message) => {
   for (let attempt = 0; attempt < 100; attempt++) {
     if (await predicate()) return
@@ -54,7 +54,6 @@ async function exercise(viewport, name) {
       '/api/monitor': { connected: true, lastChecked: new Date().toISOString(), error: null, incidents: [], events: [], notificationConfigured: false },
       '/api/operations': { operations: [] },
       '/api/icons': { available: false, icons: [] },
-      '/api/publishers': { available: true, github: { connected: true, name: 'Browser fixture App', permissionsChecked: true, variablesWrite: true }, tailnet: { clientId: '', audience: '', tags: '' }, connections: [], endpoint: 'https://services.example.test/api/images/published' },
     }
     if (method === 'GET' && Object.hasOwn(fixtures, path)) {
       if (path === '/api/auth/me' && !signedIn) return route.fulfill({ status: 401, json: { error: 'Not signed in' } })
@@ -101,13 +100,13 @@ async function exercise(viewport, name) {
     const heading = content.getByRole('heading', { level: 1 })
     await wait(async () => {
       const text = (await heading.allTextContents()).map(value => value.trim())
-      return text.length === 1 && (route === 'publishers' ? /^(Image publishers|Publishers)$/.test(text[0]) : text[0] === (route === 'monitor' ? 'Services' : labels[routes.indexOf(route)]))
+      return text.length === 1 && (text[0] === (route === 'monitor' ? 'Services' : labels[routes.indexOf(route)]))
     }, `${route}: expected its page title inside .app-content`)
     assert.equal(await page.evaluate(() => location.hash), `#${route}`)
     assert.equal(await page.getByRole('button', { name: 'Sign out', exact: true }).count(), route === 'settings' ? 1 : 0, 'Only Settings offers sign out')
     const links = nav().getByRole('link')
-    assert.deepEqual(await links.evaluateAll(elements => elements.map(element => element.getAttribute('href'))), (mobile ? routes : routes.slice(0, 3)).map(value => `#${value}`), 'Approved destination order')
-    assert.deepEqual(await links.evaluateAll((elements, expected) => elements.map((element, index) => [...element.querySelectorAll('span')].some(span => span.textContent.trim() === expected[index])), mobile ? labels : labels.slice(0, 3)), Array(mobile ? 4 : 3).fill(true), 'Main links retain their text labels')
+    assert.deepEqual(await links.evaluateAll(elements => elements.map(element => element.getAttribute('href'))), (mobile ? routes : routes.slice(0, 2)).map(value => `#${value}`), 'Approved destination order')
+    assert.deepEqual(await links.evaluateAll((elements, expected) => elements.map((element, index) => [...element.querySelectorAll('span')].some(span => span.textContent.trim() === expected[index])), mobile ? labels : labels.slice(0, 2)), Array(mobile ? 3 : 2).fill(true), 'Main links retain their text labels')
     assert.equal(await navigation.locator('[aria-current]').count(), 1, 'Exactly one visible navigation link has aria-current')
     assert.equal(await navigation.locator('[aria-current]').getAttribute('href'), `#${route}`)
     assert.equal(await navigation.locator('[aria-current]').getAttribute('aria-current'), 'page')
@@ -137,13 +136,11 @@ async function exercise(viewport, name) {
     await mark()
     // Click every link in the approved order, including the already-current link.
     for (const route of routes) { await go(route); await screenshot(route) }
-    // Navigation only: no add-user, key, publisher, or service mutation is permitted.
+    // Navigation only: no add-user, key, or service mutation is permitted.
     assert.deepEqual(mutations, [])
-    await page.goBack(); await assertPage('publishers'); await markerSurvives()
     await page.goBack(); await assertPage('activity'); await markerSurvives()
     await page.goBack(); await assertPage('monitor'); await markerSurvives()
     await page.goForward(); await assertPage('activity'); await markerSurvives()
-    await page.goForward(); await assertPage('publishers'); await markerSurvives()
     await page.goForward(); await assertPage('settings'); await markerSurvives()
 
     // Direct entries and full reloads must restore the correct page and active link.
@@ -195,11 +192,9 @@ async function exercise(viewport, name) {
     assert.equal(await cards[1].getByRole('button', { name: `Revoke ${key.name}`, exact: true }).isEnabled(), true)
     const keyForm = cards[1].locator('form')
     await keyForm.getByLabel('Key name', { exact: true }).fill('Unsubmitted fixture key')
-    await keyForm.getByLabel('services:read', { exact: true }).check()
-    await keyForm.getByLabel('publications:write', { exact: true }).check()
-    const repositories = keyForm.getByLabel('Exact image repositories', { exact: true })
-    assert.equal(await repositories.getAttribute('required'), '')
-    await repositories.fill('ghcr.io/fixture/services')
+    await keyForm.getByText('services:read', { exact: true }).waitFor()
+    assert.equal(await keyForm.getByRole('checkbox').count(), 0, 'New keys are read-only with no scope picker')
+    assert.equal(await keyForm.getByLabel('Exact image repositories', { exact: true }).count(), 0)
     await keyForm.getByLabel('Expiry (optional, local time)', { exact: true }).fill('2030-01-01T12:00')
     assert.equal(await keyForm.evaluate(form => form.checkValidity()), true)
     assert.equal(await keyForm.getByRole('button', { name: 'Create API key', exact: true }).isEnabled(), true)

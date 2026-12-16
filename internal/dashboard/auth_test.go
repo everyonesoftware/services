@@ -97,7 +97,7 @@ func TestReadKeyCannotMutateOrManageCredentials(t *testing.T) {
 			t.Errorf("key GET %s=%d", path, w.Code)
 		}
 	}
-	for _, path := range []string{"/api/updates/check", "/api/containers/id/update", "/api/containers/id/registry-tags", "/api/images/published", "/api/auth/keys"} {
+	for _, path := range []string{"/api/updates/check", "/api/containers/id/update", "/api/containers/id/registry-tags", "/api/auth/keys"} {
 		if w := authRequest(s, "POST", path, nil, nil, token); w.Code != 403 {
 			t.Errorf("key POST %s=%d", path, w.Code)
 		}

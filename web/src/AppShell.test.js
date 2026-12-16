@@ -7,11 +7,10 @@ import { createServer } from 'vite'
 const server = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
 after(() => server.close())
 const { default: App } = await server.ssrLoadModule('/src/App.tsx')
-const { Publishers } = await server.ssrLoadModule('/src/Publishers.tsx')
 const { AuthAccounts } = await server.ssrLoadModule('/src/AuthAccounts.tsx')
-const props = { user: { id: 'admin', username: '<Admin & user>', role: 'admin' }, onBack() {}, onAccounts() {}, onPublishers() {}, onLogout() {}, onPasswordChanged() {} }
+const props = { user: { id: 'admin', username: '<Admin & user>', role: 'admin' }, onBack() {}, onAccounts() {}, onLogout() {}, onPasswordChanged() {} }
 
-for (const [component, active] of [[App, 'monitor'], [App, 'activity'], [Publishers, 'publishers'], [AuthAccounts, 'settings']]) {
+for (const [component, active] of [[App, 'monitor'], [App, 'activity'], [AuthAccounts, 'settings']]) {
   test(`${active} uses the shared sidebar with branding, navigation and signed-in user footer`, () => {
     const html = renderToStaticMarkup(createElement(component, { ...props, activePage: active }))
     assert.match(html, /class="app-shell"/)
@@ -20,9 +19,9 @@ for (const [component, active] of [[App, 'monitor'], [App, 'activity'], [Publish
     assert.match(sidebar, /aria-label="Services home"/)
     assert.match(sidebar, /class="brand-mark"/)
     assert.doesNotMatch(sidebar, />\s*Workspace\s*</)
-    const links = [...sidebar.matchAll(/<a [^>]*href="#(monitor|activity|publishers|settings)"[^>]*>/g)]
+    const links = [...sidebar.matchAll(/<a [^>]*href="#(monitor|activity|settings)"[^>]*>/g)]
       .filter(match => !match[0].includes('class="brand"'))
-    assert.deepEqual(links.map(match => match[1]), ['monitor', 'activity', 'publishers', 'settings'])
+    assert.deepEqual(links.map(match => match[1]), ['monitor', 'activity', 'settings'])
     assert.doesNotMatch(sidebar.match(/<nav[^>]*>([\s\S]*?)<\/nav>/)[1], /Settings|Accounts/)
     assert.match(sidebar, /class="sidebar-settings"[^>]*href="#settings"[^>]*aria-label="Settings"/)
     assert.ok(sidebar.indexOf('sidebar-settings') > sidebar.indexOf('sidebar-user'))

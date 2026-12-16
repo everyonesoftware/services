@@ -27,13 +27,6 @@ val wire = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 @Serializable data class Monitor(val connected: Boolean, val lastChecked: String? = null, val error: String? = null, val incidents: List<Incident> = emptyList(), val events: List<Event> = emptyList())
 @Serializable data class Operation(val id: String, val project: String, val action: String, val state: String, val messages: List<String>, val error: String = "", val queuedAt: String = "", val needsAttention: Boolean = false, val updateTargets: List<ProjectUpdateTarget>? = null)
 @Serializable data class Operations(val operations: List<Operation> = emptyList())
-@Serializable data class Repository(val fullName: String, val id: Long = 0)
-@Serializable data class Reconciliation(val state: String, val message: String = "", val previousName: String = "", val currentName: String = "")
-@Serializable data class Publication(val version: String = "", val digest: String = "", val commit: String = "", val result: String = "", val receivedAt: String = "")
-@Serializable data class Publisher(val id: String, val repository: Repository, val imageRepository: String, val state: String, val error: String = "", val configured: Boolean? = null, val credentialAvailable: Boolean? = null, val remoteDisablePending: Boolean = false, val reconciliation: Reconciliation? = null, val lastPublication: Publication? = null) {
- val attention get() = state != "verified" || configured == false || credentialAvailable == false || remoteDisablePending || (reconciliation != null && reconciliation.state != "reconciled")
-}
-@Serializable data class Publishers(val available: Boolean, val reason: String = "", val connections: List<Publisher> = emptyList())
 class ApiFailure(val status: Int, message: String): IOException(message)
 class SessionCookies(private val origin: HttpUrl, saved: List<String> = emptyList()): CookieJar {
  private var cookies = saved.mapNotNull { Cookie.parse(origin, it) }
@@ -110,7 +103,6 @@ class ServerApi internal constructor(value: String, savedCookies: List<String>, 
  suspend fun projects() = wire.decodeFromString<Projects>(request("/api/projects")).projects
  suspend fun monitor() = wire.decodeFromString<Monitor>(request("/api/monitor"))
  suspend fun operations() = wire.decodeFromString<Operations>(request("/api/operations")).operations
- suspend fun publishers() = wire.decodeFromString<Publishers>(request("/api/publishers"))
  private fun projectPath(project: String, action: String): String {
   require(isComposeProject(project)) { "Invalid Compose project." }
   return origin.newBuilder().addPathSegments("api/projects").addPathSegment(project).addPathSegment(action).build().encodedPath
